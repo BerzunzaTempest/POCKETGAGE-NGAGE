@@ -1,0 +1,45 @@
+POCKETGAGE 1.53
+Neo Geo Pocket / Neo Geo Pocket
+Color emulator for the Nokia
+N-Gage (S60v1)
+
+N-Gage port: Berzunza_Tempest
+
+Modified version of RACE!
+(libretro core, GNU GPL 2).
+
+RACE! credits:
+Judge_: MHE, the base of RACE!
+Flavor: GP2X port, project lead
+Thor: sound, optimizations,
+GP32 port
+Reesy: DrZ80 (ARM Z80 core)
+NeoPop_uk: NeoPop
+Akop Karapetyan: PSP port
+theelf: PSP version
+The libretro team: RACE core
+
+N-Gage SDK, ngage-toolchain and
+SDL3 for N-Gage:
+Michael Fitzmayer (mupfdev) and
+Anonymous Maarten (madebr),
+and the N-Gage Discord community.
+
+DejaVu fonts.
+
+Neo Geo Pocket is a trademark of
+SNK. This is an unofficial fan
+project, not affiliated with SNK
+or Nokia.
+
+GAMES (not included): copy your
+own .ngc / .ngp files to E:\NGPC
+Skins: E:\NGPC\SKINS
+
+Side keys: menu.
+Edit (pencil) + Up/Down: volume.
+Edit (pencil) + Left/Right:
+brightness.
+
+License: GNU General Public
+License, version 2.

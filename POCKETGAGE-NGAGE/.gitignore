@@ -1,0 +1,10 @@
+build/
+*.exe
+*.sis
+*.LOG
+# games are never part of this project
+*.ngc
+*.ngp
+*.npc
+*.ngf
+*.st[1-5]

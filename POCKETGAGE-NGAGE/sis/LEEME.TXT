@@ -1,0 +1,6 @@
+PocketGage 1.53 - Neo Geo Pocket para N-Gage
+Copia tus juegos .NGC / .NGP en esta carpeta (E:\NGPC\).
+Skins: E:\NGPC\SKINS\ (BMP de 176x208).
+
+Copy your .NGC / .NGP games into this folder (E:\NGPC\).
+Skins: E:\NGPC\SKINS\ (176x208 BMP files).

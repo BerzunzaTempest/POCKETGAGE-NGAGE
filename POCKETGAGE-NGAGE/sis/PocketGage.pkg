@@ -1,0 +1,22 @@
+; PocketGage - Neo Geo Pocket emulator for the Nokia N-Gage, version 1.53
+; makesis PocketGage.pkg PocketGage_NGage_v1.53.sis  (copy PocketGage.exe next to this file first)
+&EN
+#{"PocketGage"},(-517683712),1,53,0
+(0x101F6F88),0,0,0,{"Series60ProductID"}
+"CREDITS.TXT"-"",FT,TC
+"PocketGage.exe"-"E:\System\Apps\PocketGage\PocketGage.exe"
+"PocketGage.app"-"E:\System\Apps\PocketGage\PocketGage.app"
+"PocketGage.rsc"-"E:\System\Apps\PocketGage\PocketGage.rsc"
+"PocketGage.aif"-"E:\System\Apps\PocketGage\PocketGage.aif"
+"LEEME.TXT"-"E:\NGPC\LEEME.TXT"
+"CREDITS.TXT"-"E:\NGPC\CREDITS.TXT"
+"..\skins\ARCADE.bmp"-"E:\NGPC\SKINS\ARCADE.bmp"
+"..\skins\CAMUFLAJE.bmp"-"E:\NGPC\SKINS\CAMUFLAJE.bmp"
+"..\skins\CAMU_AZUL.bmp"-"E:\NGPC\SKINS\CAMU_AZUL.bmp"
+"..\skins\CARBONO.bmp"-"E:\NGPC\SKINS\CARBONO.bmp"
+"..\skins\GRIS.bmp"-"E:\NGPC\SKINS\GRIS.bmp"
+"..\skins\MORADO.bmp"-"E:\NGPC\SKINS\MORADO.bmp"
+"..\skins\PERLA.bmp"-"E:\NGPC\SKINS\PERLA.bmp"
+"..\skins\PLANTILLA.bmp"-"E:\NGPC\SKINS\PLANTILLA.bmp"
+"..\skins\PLATINO.bmp"-"E:\NGPC\SKINS\PLATINO.bmp"
+"..\skins\PUNTOS.bmp"-"E:\NGPC\SKINS\PUNTOS.bmp"
