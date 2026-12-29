@@ -110,10 +110,10 @@ void z80ngpMemWriteB(unsigned short addr, unsigned char data) {
 	switch (addr)
 	{
 	case 0x4000:
-		Write_SoundChipNoise(data);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipNoise(data);
 		return;
 	case 0x4001:
-		Write_SoundChipTone(data);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipTone(data);
 		return;
 	case 0x8000:
 		cpuram[0xBC] = data;
@@ -134,12 +134,12 @@ void z80ngpMemWriteW(unsigned short addr, unsigned short data) {
 	switch (addr)
 	{
 	case 0x4000:
-		Write_SoundChipNoise(data&0xFF);
-		Write_SoundChipNoise(data>>8);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipNoise(data&0xFF);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipNoise(data>>8);
 		return;
 	case 0x4001:
-		Write_SoundChipTone(data&0xFF);
-		Write_SoundChipTone(data>>8);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipTone(data&0xFF);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipTone(data>>8);
 		return;
 	case 0x8000:
 		cpuram[0xBC] = data&0xFF;
@@ -168,10 +168,10 @@ void DrZ80ngpMemWriteB(unsigned char data, unsigned short addr)
 	}
 	switch (addr) {
 	case 0x4000:
-		Write_SoundChipNoise(data);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipNoise(data);
 		return;
 	case 0x4001:
-		Write_SoundChipTone(data);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipTone(data);
 		return;
 	case 0x8000:
 		cpuram[0xBC] = data;
@@ -193,12 +193,12 @@ void DrZ80ngpMemWriteW(unsigned short data, unsigned short addr)
 	switch (addr)
 	{
 	case 0x4000:
-		Write_SoundChipNoise(data&0xFF);
-		Write_SoundChipNoise(data>>8);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipNoise(data&0xFF);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipNoise(data>>8);
 		return;
 	case 0x4001:
-		Write_SoundChipTone(data&0xFF);
-		Write_SoundChipTone(data>>8);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipTone(data&0xFF);
+		if (cpuram[0xB8] != 0xAA) Write_SoundChipTone(data>>8);
 		return;
 	case 0x8000:
 		cpuram[0xBC] = data&0xFF;

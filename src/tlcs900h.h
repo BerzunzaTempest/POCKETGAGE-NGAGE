@@ -30,13 +30,16 @@ struct np_cpuState
   unsigned char *my_pc;
   unsigned int pc, sr;          /* NP36: pc = PC at my_pc == pcBase */
   unsigned char *pcBase;
-  int memoryCycles, DMAstate;
+  int memoryCycles;
+  /* NP37: everything the instruction loop must look at, in one word: a level
+   * waiting, HALT / wait loop, DMA time to add. Usually all zero. */
+  union { unsigned int all; struct { unsigned char pend, halted; unsigned short dma; } f; } attn;
   unsigned int mem, memL;
   unsigned char *regB;
   unsigned short *regW;
   unsigned int *regL;
   unsigned short memW;
-  unsigned char memB, opcode, lastbyte, interruptPendingLevel, F2, pad0;
+  unsigned char memB, opcode, lastbyte, F2;
   unsigned char *cregsB[8];
   unsigned short *cregsW[8];
   unsigned int *cregsL[8];

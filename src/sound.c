@@ -53,6 +53,7 @@ static void neopop_blip_sync_from_chips(void)
 void soundStep(int cycles)
 {
    sndCycles+= cycles;
+   np_dacT+= cycles;   /* NP41 */
 
    if (neopop_audio_accurate)
    {
@@ -87,6 +88,7 @@ void ngpSoundStart(void)
  * speed and twice the work. Now the whole pending time is used up. The old
  * behaviour stays available (pencil + 7, Z80.TXT) to compare the sound. */
 int np_z80Double = 0;
+void ngpSoundOff(void);
 void ngpSoundExecute(void)
 {
 #if defined(DRZ80) || defined(CZ80)
@@ -111,6 +113,22 @@ void ngpSoundExecute(void)
       sndCycles-= (2*elapsed);
    }
 #endif
+}
+
+/* NP41: the two control registers are separate things: 0xB8 is the tone chip
+ * (0x55 on, 0xAA off: the voice channel is used) and 0xB9 the Z80 (0x55 runs,
+ * 0xAA held in reset). RACE stopped and restarted the Z80 with both, so a
+ * voice also restarted the music program. */
+extern unsigned char *cpuram;
+void ngpSoundControl(unsigned int addr, unsigned char data)
+{
+   if (cpuram[addr] != data) np_sndTrace(addr, data);   /* NP42 */
+   if (addr == 0xB8)
+   {
+      if (data == 0xAA) { ngpSoundExecute(); np_psgReset(); }
+   }
+   else if (data == 0x55) { if (!ngpRunning) ngpSoundStart(); }
+   else if (data == 0xAA) { ngpSoundExecute(); ngpSoundOff(); }
 }
 
 /* Switch sound system off */

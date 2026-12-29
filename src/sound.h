@@ -28,6 +28,14 @@ void soundStep(int cycles);
 void ngpSoundStart(void);
 void ngpSoundExecute(void);
 void ngpSoundOff(void);
+void ngpSoundControl(unsigned int addr, unsigned char data);   /* NP41 */
+#define NP_SNDEVS 24   /* NP42 */
+struct np_sndEv { unsigned int pc; unsigned char what, data; };
+extern struct np_sndEv np_sndEv[NP_SNDEVS];
+extern unsigned np_sndEvN, np_sndEvLost, np_vcCode[8];
+extern int np_vcN, np_vcLeft;
+void np_sndTrace(int what, unsigned int data);
+void np_voiceStart(void);
 void ngpSoundInterrupt(void);
 
 #ifdef __cplusplus

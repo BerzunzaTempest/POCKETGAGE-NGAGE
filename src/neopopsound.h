@@ -49,6 +49,11 @@ extern "C" {
 void WriteSoundChip(SoundChip* chip, uint8_t data);
 
 void system_sound_chipreset(int sample_rate);
+void system_sound_dacClear(void);
+void np_psgReset(void);   /* NP41 */
+void dac_writeR(unsigned char data);
+extern unsigned int np_dacT;
+extern int np_dacAdd, np_dacDmaPer;
 
 void system_VBL(void);
 

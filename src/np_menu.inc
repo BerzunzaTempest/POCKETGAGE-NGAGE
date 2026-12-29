@@ -195,6 +195,8 @@ static NP_NOINL int npm_key(int ms)
 		if (!MG_Foreground())
 		{
 			unsigned w0 = SDL_GetTicks();
+			if (np_astream) SDL_PauseAudioStreamDevice(np_astream);
+			NP_AudioRelease();   /* NP41 */
 			MG_PenCapture(0);
 			while (!MG_Foreground() && !np_quit)
 			{
@@ -202,6 +204,8 @@ static NP_NOINL int npm_key(int ms)
 				SDL_Delay(100);
 			}
 			MG_PenCapture(1);
+			NP_AudioReopen();   /* NP41 */
+			if (np_astream) { SDL_ClearAudioStream(np_astream); SDL_ResumeAudioStreamDevice(np_astream); NP_AudioKeepAlive(); }
 			np_t0 += SDL_GetTicks() - w0;
 			npm_redraw = 1;
 			if (np_quit) return NPM_K_QUIT;
@@ -222,7 +226,7 @@ static NP_NOINL int npm_confirm(const char *title, const char *l1, const char *l
 	static unsigned short *save = 0;
 	const size_t sz = 176 * 208 * sizeof(unsigned short);
 	np_step = "pregunta: inicio";
-	NPL("MENU: pregunta");
+	NPD("MENU: pregunta");
 	if (!base) return 0;
 	if (!save) save = (unsigned short *)SDL_malloc(sz);
 	if (save) memcpy(save, base, sz);
@@ -244,7 +248,7 @@ static NP_NOINL int npm_confirm(const char *title, const char *l1, const char *l
 		npm_redraw = 0;
 		np_step = "pregunta: esperar tecla";
 		do k = npm_key(1000); while (k == NPM_K_NONE && !npm_redraw);
-		NPL("MENU: pregunta tecla %d", k);
+		NPD("MENU: pregunta tecla %d", k);
 		if (k == NPM_K_OK) { if (save) memcpy(base, save, sz); return 1; }
 		if (k == NPM_K_BACK || k == NPM_K_QUIT) { if (save) memcpy(base, save, sz); return 0; }
 	}
@@ -301,11 +305,11 @@ static NP_NOINL void npm_textview(const char *title, const char * const *src, in
 	unsigned short *base = MG_ScreenBase();
 	int n, top = 0, i;
 	np_step = "texto: inicio";
-	NPL("MENU: texto (%d parrafos)", nsrc);
+	NPD("MENU: texto (%d parrafos)", nsrc);
 	if (!base) return;
 	np_step = "texto: partir lineas";
 	n = npm_wrap(src, nsrc);
-	NPL("MENU: texto en %d lineas", n);
+	NPD("MENU: texto en %d lineas", n);
 	for (;;)
 	{
 		int k;
@@ -325,7 +329,7 @@ static NP_NOINL void npm_textview(const char *title, const char * const *src, in
 		npm_redraw = 0;
 		np_step = "texto: esperar tecla";
 		do k = npm_key(1000); while (k == NPM_K_NONE && !npm_redraw);
-		NPL("MENU: texto tecla %d", k);
+		NPD("MENU: texto tecla %d", k);
 		if (k == NPM_K_UP && top > 0) top--;
 		else if (k == NPM_K_DOWN && top + NPM_ROWS < n) top++;
 		else if (k == NPM_K_OK || k == NPM_K_BACK || k == NPM_K_QUIT) return;
@@ -343,8 +347,8 @@ static const char * const npm_help_es[] = {
 	"Salir: Menú > Salir.",
 	"",
 	"#Botones de fábrica",
-	"A: 5 (o el centro de la cruz)",
-	"B: 4 (o la tecla verde)",
+	"A: 4 (o la tecla verde)",
+	"B: 5 (o el centro de la cruz)",
 	"Option: 0 (o #)",
 	"Option es el botón Option de la consola: según el juego pausa o abre sus opciones; en muchos juegos no hace nada durante la partida.",
 	"Cambiar botones: Menú > Controles.",
@@ -361,8 +365,8 @@ static const char * const npm_help_es[] = {
 	"Se guardan en E:\\NGPC\\ (una por juego y ranura).",
 	"",
 	"#Pantalla",
-	"Imagen Completa: dibuja cada cuadro de una vez, sin personajes deformados.",
-	"Imagen Por líneas: como la consola; úsala si un juego con efectos se ve mal.",
+	"Imagen Por líneas (la normal): dibuja como la consola.",
+	"Imagen Completa: dibuja cada cuadro de una vez, un poco más rápida; algunos juegos se ven mal.",
 	"",
 	"#Idioma del juego",
 	"Inglés o japonés. Se aplica al reiniciar el juego. Las traducciones al español suelen necesitar inglés.",
@@ -381,8 +385,8 @@ static const char * const npm_help_en[] = {
 	"Exit: Menu > Exit.",
 	"",
 	"#Default buttons",
-	"A: 5 (or the D-pad centre)",
-	"B: 4 (or the green key)",
+	"A: 4 (or the green key)",
+	"B: 5 (or the D-pad centre)",
 	"Option: 0 (or #)",
 	"Option is the console's Option button: depending on the game it pauses or opens its options; in many games it does nothing during play.",
 	"Change buttons: Menu > Controls.",
@@ -399,8 +403,8 @@ static const char * const npm_help_en[] = {
 	"Saved in E:\\NGPC\\ (one per game and slot).",
 	"",
 	"#Display",
-	"Picture Whole: draws each frame at once, no broken sprites.",
-	"Picture By lines: like the console; use it if a game with effects looks wrong.",
+	"Picture By lines (default): draws like the console.",
+	"Picture Whole: draws each frame at once, a little faster; some games look wrong.",
 	"",
 	"#Game language",
 	"English or Japanese. Applied when the game restarts. Fan translations usually need English.",
@@ -419,8 +423,8 @@ static const char * const npm_help_pt[] = {
 	"Sair: Menu > Sair.",
 	"",
 	"#Botões padrão",
-	"A: 5 (ou o centro do direcional)",
-	"B: 4 (ou a tecla verde)",
+	"A: 4 (ou a tecla verde)",
+	"B: 5 (ou o centro do direcional)",
 	"Option: 0 (ou #)",
 	"Option é o botão Option do console: conforme o jogo, pausa ou abre as opções; em muitos jogos não faz nada durante a partida.",
 	"Mudar botões: Menu > Controles.",
@@ -437,8 +441,8 @@ static const char * const npm_help_pt[] = {
 	"Ficam em E:\\NGPC\\ (um por jogo e espaço).",
 	"",
 	"#Tela",
-	"Imagem Completa: desenha cada quadro de uma vez, sem personagens deformados.",
-	"Imagem Por linhas: como o console; use-a se um jogo com efeitos aparecer errado.",
+	"Imagem Por linhas (padrão): desenha como o console.",
+	"Imagem Completa: desenha cada quadro de uma vez, um pouco mais rápida; alguns jogos aparecem errados.",
 	"",
 	"#Idioma do jogo",
 	"Inglês ou japonês. Aplica-se ao reiniciar o jogo. Traduções de fãs costumam precisar do inglês.",
@@ -457,8 +461,8 @@ static const char * const npm_help_it[] = {
 	"Uscire: Menu > Esci.",
 	"",
 	"#Pulsanti predefiniti",
-	"A: 5 (o il centro della croce)",
-	"B: 4 (o il tasto verde)",
+	"A: 4 (o il tasto verde)",
+	"B: 5 (o il centro della croce)",
 	"Option: 0 (o #)",
 	"Option è il pulsante Option della console: a seconda del gioco mette in pausa o apre le opzioni; in molti giochi non fa nulla durante la partita.",
 	"Cambiare pulsanti: Menu > Comandi.",
@@ -475,8 +479,8 @@ static const char * const npm_help_it[] = {
 	"Si trovano in E:\\NGPC\\ (una per gioco e slot).",
 	"",
 	"#Schermo",
-	"Immagine Completa: disegna ogni fotogramma in una volta, senza personaggi deformati.",
-	"Immagine Per righe: come la console; usala se un gioco con effetti si vede male.",
+	"Immagine Per righe (normale): disegna come la console.",
+	"Immagine Completa: disegna ogni fotogramma in una volta, un po' più veloce; alcuni giochi si vedono male.",
 	"",
 	"#Lingua del gioco",
 	"Inglese o giapponese. Vale al riavvio del gioco. Le traduzioni dei fan di solito richiedono l'inglese.",
@@ -495,8 +499,8 @@ static const char * const npm_help_fr[] = {
 	"Quitter: Menu > Quitter.",
 	"",
 	"#Boutons par défaut",
-	"A: 5 (ou le centre de la croix)",
-	"B: 4 (ou la touche verte)",
+	"A: 4 (ou la touche verte)",
+	"B: 5 (ou le centre de la croix)",
 	"Option: 0 (ou #)",
 	"Option est le bouton Option de la console: selon le jeu, il met en pause ou ouvre les options; dans beaucoup de jeux, il ne fait rien pendant la partie.",
 	"Changer les boutons: Menu > Commandes.",
@@ -513,8 +517,8 @@ static const char * const npm_help_fr[] = {
 	"Elles sont dans E:\\NGPC\\ (une par jeu et emplacement).",
 	"",
 	"#Écran",
-	"Image Complète: dessine chaque image d'un coup, sans personnages déformés.",
-	"Image Par lignes: comme la console; utilisez-la si un jeu à effets s'affiche mal.",
+	"Image Par lignes (par défaut) : dessine comme la console.",
+	"Image Complète : dessine chaque image d'un coup, un peu plus rapide ; certains jeux s'affichent mal.",
 	"",
 	"#Langue du jeu",
 	"Anglais ou japonais. S'applique au redémarrage du jeu. Les traductions de fans demandent souvent l'anglais.",
@@ -533,8 +537,8 @@ static const char * const npm_help_id[] = {
 	"Keluar: Menu > Keluar.",
 	"",
 	"#Tombol bawaan",
-	"A: 5 (atau tengah D-pad)",
-	"B: 4 (atau tombol hijau)",
+	"A: 4 (atau tombol hijau)",
+	"B: 5 (atau tengah D-pad)",
 	"Option: 0 (atau #)",
 	"Option adalah tombol Option konsol: tergantung game, untuk jeda atau membuka opsi; di banyak game tidak berfungsi saat bermain.",
 	"Ganti tombol: Menu > Kontrol.",
@@ -551,8 +555,8 @@ static const char * const npm_help_id[] = {
 	"Disimpan di E:\\NGPC\\ (satu per game dan slot).",
 	"",
 	"#Layar",
-	"Gambar Penuh: menggambar setiap frame sekaligus, tanpa karakter rusak.",
-	"Gambar Per baris: seperti konsol; pakai jika game dengan efek tampil salah.",
+	"Gambar Per baris (bawaan): menggambar seperti konsol.",
+	"Gambar Penuh: menggambar setiap frame sekaligus, sedikit lebih cepat; beberapa game tampil salah.",
 	"",
 	"#Bahasa game",
 	"Inggris atau Jepang. Berlaku setelah game di-reset. Terjemahan buatan fan biasanya butuh bahasa Inggris.",
@@ -591,7 +595,7 @@ static const char * const npm_cred[] = {
 
 /* ---------------- key names (Controls) ---------------- */
 static SDL_Keycode np_keys[7];          /* up, down, left, right, A, B, Option */
-static const SDL_Keycode np_keysDef[7] = { SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT, SDLK_5, SDLK_4, SDLK_0 };
+static const SDL_Keycode np_keysDef[7] = { SDLK_UP, SDLK_DOWN, SDLK_LEFT, SDLK_RIGHT, SDLK_4, SDLK_5, SDLK_0 };   /* 1.54: A on 4 and B on 5, side by side as on the console */
 static const char *npm_keyName(SDL_Keycode k, char *buf, size_t n)
 {
 	if (k >= SDLK_0 && k <= SDLK_9) { SDL_snprintf(buf, n, NPT("Tecla %c", "Key %c", "Tecla %c", "Tasto %c", "Touche %c", "Tombol %c"), (char)k); return buf; }
@@ -927,6 +931,9 @@ static NP_NOINL void NP_Menu(void)
 	np_lazy = 0;   /* NP17: every line reaches the log file while the menu is open */
 	np_logSync = 1;   /* NP21: and stays there even if the program is killed */
 	NPL("MENU: abierto");
+#if NP_DIAG
+	NP_SpeedNote("en el menu");   /* NP40 */
+#endif
 	/* NP23: the sound device is no longer paused here (the crashes in the
 	 * menu started with this pause); the game simply stops sending sound,
 	 * and SDL plays silence until the game goes on */
@@ -967,7 +974,7 @@ static NP_NOINL void NP_Menu(void)
 		npm_redraw = 0;
 		np_step = "menu: esperar tecla";
 		do k = npm_key(note ? 300 : 1000); while (k == NPM_K_NONE && !npm_redraw && !note);
-		if (k != NPM_K_NONE) NPL("MENU: tecla %d en fila %d", k, npm_sel);
+		if (k != NPM_K_NONE) NPD("MENU: tecla %d en fila %d", k, npm_sel);
 		np_step = "menu: tecla";
 		if (k == NPM_K_QUIT) break;
 		if (k == NPM_K_BACK) break;
@@ -989,7 +996,7 @@ static NP_NOINL void NP_Menu(void)
 			continue;
 		}
 		if (k != NPM_K_OK) continue;
-		NPL("MENU: opcion %d", npm_sel);
+		NPD("MENU: opcion %d", npm_sel);
 		np_step = "menu: opcion";
 		switch (npm_sel)
 		{
@@ -1019,7 +1026,7 @@ static NP_NOINL void NP_Menu(void)
 		case NPM_M_GAME:
 			if (npm_changeGame())
 			{
-				npm_message(NPT("Cargando...", "Loading...", "Carregando...", "Caricamento...", "Chargement...", "Memuat..."));
+				npm_loading();
 				flashShutdown();
 				if (!NP_LoadGame(np_rom)) { np_quit = 1; break; }
 				used = -1;
@@ -1068,29 +1075,77 @@ close:
 }
 
 /* ---------------- start and exit screens ---------------- */
-static NP_NOINL void npm_splash(const char *status)
+/* 1.55: the purple band with thin lines, rows 46 to 115 */
+static NP_NOINL void npm_band(unsigned short *base, int y0)
+{
+	int x;
+	npm_rect(base, 0, 0, 176, 208, 0x0000);
+	for (x = 0; x < 70; x++)
+	{
+		unsigned b = 2 + (unsigned)(x < 35 ? x : 69 - x) / 6;   /* soft gradient towards the middle */
+		npm_rect(base, 0, y0 + x, 176, y0 + x + 1, (unsigned short)(((b * 3 / 4) << 8) | ((b / 4) << 4) | (b + 1)));
+	}
+	npm_rect(base, 0, y0, 176, y0 + 2, NPM_LINE);
+	npm_rect(base, 0, y0 + 68, 176, y0 + 70, NPM_LINE);
+	for (x = 0; x < 176; x += 4) npm_rect(base, x, y0 + 58, x + 2, y0 + 59, 0x063A);   /* a dotted line */
+}
+/* 1.55: after choosing a game, always the same */
+static NP_NOINL void npm_loading(void)
+{
+	unsigned short *base = MG_ScreenBase();
+	int x;
+	if (!base) return;
+	npm_band(base, 69);
+	for (x = 0; x < 176; x += 4) npm_rect(base, x, 80, x + 2, 81, 0x063A);
+	npm_draw_c(base, 95, NPT("Cargando...", "Loading...", "Carregando...", "Caricamento...", "Chargement...", "Memuat..."), &npf_title, 0x0FFF);
+	MG_ScreenUpdate();
+}
+static NP_NOINL void npm_splash(void)
 {
 	unsigned short *base = MG_ScreenBase();
 	if (!base) return;
-	npm_rect(base, 0, 0, 176, 208, 0x0000);
-	npm_rect(base, 0, 50, 176, 52, NPM_LINE);
+	npm_band(base, 46);
 	{
-		/* NP32: the name in one word, "Pocket" white and "Gage" lavender */
+		/* 1.54: a purple band with thin lines behind the name, as in PicoGage
+		 * (own lettering, no maker's logo) */
 		const MgFont *f = &npf_big;
-		int w1 = npm_textw(f, "POCKET"), w2 = npm_textw(f, "GAGE"), y = 71;
-		if (w1 + w2 > 170) { f = &npf_title; w1 = npm_textw(f, "POCKET"); w2 = npm_textw(f, "GAGE"); y = 74; }
-		npm_draw(base, (176 - w1 - w2) / 2, y, "POCKET", f, 0x0FFF, 0);
-		npm_draw(base, (176 - w1 - w2) / 2 + w1, y, "GAGE", f, NPM_VALUE, 0);
+		int w1 = npm_textw(f, "POCKET"), w2 = npm_textw(f, "GAGE"), y = 60, x;
+		if (w1 + w2 > 170) { f = &npf_title; w1 = npm_textw(f, "POCKET"); w2 = npm_textw(f, "GAGE"); y = 66; }
+		x = (176 - w1 - w2) / 2;
+		npm_draw(base, x, y, "POCKET", f, 0x0FFF, 0);
+		npm_draw(base, x + w1, y, "GAGE", f, NPM_VALUE, 0);
+		npm_draw_c(base, 86, "Neo Geo Pocket / Color", &npf_body, 0x0DBF);
 	}
-	npm_rect(base, 0, 114, 176, 116, NPM_LINE);
 	npm_draw_c(base, 124, NP_T6("Versión " NP_VERSION, "Version " NP_VERSION, "Versão " NP_VERSION, "Versione " NP_VERSION, "Version " NP_VERSION, "Versi " NP_VERSION), &npf_body, 0x0CCC);
-	if (status) npm_draw_c(base, 150, status, &npf_title, 0x0FFF);
-	npm_draw_c(base, 174, NPT("Neo Geo Pocket para N-Gage", "Neo Geo Pocket for N-Gage", "Neo Geo Pocket para N-Gage", "Neo Geo Pocket per N-Gage", "Neo Geo Pocket pour N-Gage", "Neo Geo Pocket untuk N-Gage"), &npf_body, 0x0777);
+	npm_draw_c(base, 174, NPT("Emulador para N-Gage", "Emulator for N-Gage", "Emulador para N-Gage", "Emulatore per N-Gage", "Émulateur pour N-Gage", "Emulator untuk N-Gage"), &npf_body, 0x0777);
 	npm_draw_c(base, 188, NPT("basado en RACE!", "based on RACE!", "baseado no RACE!", "basato su RACE!", "basé sur RACE!", "berbasis RACE!"), &npf_body, 0x0777);
 	MG_ScreenUpdate();
 }
+/* 1.55: the start screen, each time the emulator is opened. It was drawn only
+ * once while starting, and the phone's own window or the list of games covered
+ * it at once. Now it stays 2.5 s; a key passes it. If something is drawn over
+ * it (the lines are looked at), it is drawn again. */
+static NP_NOINL void npm_intro(void)
+{
+	unsigned t0;
+	int again = 0;
+	npm_splash();
+	t0 = NP_Ms();
+	npm_redraw = 0;
+	while (!np_quit && NP_Ms() - t0 < 2500)
+	{
+		unsigned short *base = MG_ScreenBase();
+		int k = npm_key(100), i, lost = npm_redraw;
+		npm_redraw = 0;
+		if (k != NPM_K_NONE && NP_Ms() - t0 >= 600) break;   /* not the key that opened the program */
+		if (base) for (i = 8; i < 176; i += 32) if (base[46 * 176 + i] != NPM_LINE || base[115 * 176 + i] != NPM_LINE) lost = 1;
+		if (lost) { npm_splash(); again++; }
+	}
+	NPL("INTRO: %u ms, dibujada de nuevo %d veces", NP_Ms() - t0, again);
+}
 static NP_NOINL void npm_exitScreen(void)
 {
+	np_exitAt = SDL_GetTicks();
 	unsigned short *base = MG_ScreenBase();
 	if (!base) return;
 	npm_rect(base, 0, 0, 176, 208, NPM_BG);

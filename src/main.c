@@ -81,6 +81,30 @@ unsigned char *rasterY       = NULL;
 int		m_bIsActive;
 EMUINFO		m_emuInfo;
 
+/* NP42: what the console's start-up leaves in memory and RACE did not set (its
+ * image of the work area comes from another program). Values as in Mednafen's
+ * reset_memory (GPL 2), whose authors found that Metal Slug 2nd Mission looks
+ * for that piece of character memory. */
+static void np_bootState(void)
+{
+   static const unsigned char chr[64] = {
+      255, 63, 255, 255, 0, 252, 255, 255, 255, 63, 3, 0, 255, 255, 255, 255,
+      240, 243, 252, 243, 255, 3, 255, 195, 255, 243, 243, 243, 240, 243, 240, 195,
+      207, 15, 207, 15, 207, 15, 207, 207, 207, 255, 207, 255, 207, 255, 207, 63,
+      255, 192, 252, 195, 240, 207, 192, 255, 192, 255, 240, 207, 252, 195, 255, 192 };
+   int i;
+   for (i = 0; i < 4; i++) mainram[0x2C00 + i] = mainrom[0x1C + i];       /* 6C00: start address */
+   mainram[0x2C04] = mainram[0x2E82] = mainrom[0x20];                     /* 6C04, 6E82: catalog number */
+   mainram[0x2C05] = mainram[0x2E83] = mainrom[0x21];
+   mainram[0x2C06] = mainram[0x2E84] = mainrom[0x22];                     /* 6C06, 6E84: its version */
+   for (i = 0; i < 12; i++) mainram[0x2C08 + i] = mainrom[0x24 + i];      /* 6C08: name */
+   mainram[0x2C59] = m_emuInfo.romSize > 0x200000 ? 1 : 0;                /* 6C59: second memory chip (32 Mbit cartridge) */
+   memcpy(mainram + 0xA1C0 - 0x4000, chr, 64);
+   cpuram[0xB8] = cpuram[0xB9] = 0xAA;                                    /* tone chip and Z80 off until the game wants them */
+   cpuram[0x6F] = 0x4E;
+   cpuram[0xB4] = 0x0A;
+}
+
 void mainemuinit(void)
 {
    sprite_table           = get_address(0x00008800);
@@ -142,6 +166,7 @@ void mainemuinit(void)
    z80Init();
 #endif
 
+   np_bootState();   /* NP42 */
    /* If NeoGeo Pocket Color ROM, act if we are a NeoGeo Pocket Color */
    tlcsMemWriteB(0x6F91,tlcsMemReadB(0x00200023));
    if (tipo_consola==1)

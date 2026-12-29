@@ -27,15 +27,20 @@
 #include "np_libretro.h"
 #include "state.h"
 
-#define NP_TAG      "v1.53"
+#define NP_TAG      "v1.55"
 /* NP29: NP16-NP27 closed at random places; NP28 ran well once the menu and
  * report functions stopped being merged ("inlined") by GCC 4.6 into the
  * huge NP_Run. They are now kept as separate functions on purpose. */
 #define NP_NOINL __attribute__((noinline))
 #define NP_DIR      "E:\\NGPC\\"
-static char NP_LOGFILE[40] = NP_DIR "POCKETGAGE.LOG";   /* v1.53: fixed name (was NP35.LOG by mistake in NP36) */
+static char NP_LOGFILE[40] = NP_DIR "POCKETGAGE.LOG";
 #define NP_NAME     "PocketGage"    /* NP31: the emulator's name (NP32: one word) */
-#define NP_VERSION  "1.53"
+#define NP_VERSION  "1.55"
+/* 1.54: 1 = test build: speed reports, sampling thread, voice trace, processor
+ * notes and the pencil + 5 / 7 / 8 / 9 tools; 0 = release */
+#ifndef NP_DIAG
+#define NP_DIAG 0
+#endif
 #define NP_RATE     8000            /* sound output, mono */
 #define NP_CPU_FREQ 6144000         /* TLCS-900H, as in RACE's libretro front end */
 #define NP_SCR_X    8               /* 160x152 centred in 176x208 */
@@ -75,6 +80,8 @@ extern int neopop_audio_accurate;
 static FILE *np_log = 0;
 static Uint64 np_t0 = 0;
 static int np_lazy = 0;
+#define NP_LOGBUF 49152
+static int np_logHeld = 0;   /* NP41: bytes of the log not written yet */
 static int np_logSync = 0;
 static unsigned *np_stackLo = 0;   /* NP21: our own stack, to report how much of it was used */
 static unsigned NP_StackUsed(void);
@@ -88,6 +95,7 @@ static unsigned NP_NormalStackUsed(void)
 	return (unsigned)((char *)np_wmHi - (char *)p);
 }   /* NP21: close and reopen the log after each line (survives a crash) */
 static void NP_AudioKeepAlive(void);   /* NP26 */
+static unsigned np_exitAt = 0;         /* 1.54: when the exit screen appeared */
 static int np_inExc = 0;
 static void __attribute__((noinline)) NP_Spin(unsigned n)
 {
@@ -105,16 +113,28 @@ static void NPL(const char *fmt, ...)
 		if (q) { fclose(q); SDL_strlcpy(NP_LOGFILE, NP_DIR "POCKETGAGE_S.LOG", sizeof(NP_LOGFILE)); }
 		np_log = fopen(NP_LOGFILE, "w");
 		if (!np_log) return;
-		setvbuf(np_log, 0, _IOFBF, 8192);
+		/* NP41: 8 KB filled in about a minute, and writing them stopped the
+		 * game for 0.3 s. Now the log waits in memory while playing: it goes
+		 * to the card when the menu opens, in the background and on exit. */
+		{
+			char *b = (char *)malloc(NP_LOGBUF);
+			if (b) setvbuf(np_log, b, _IOFBF, NP_LOGBUF);
+			else setvbuf(np_log, 0, _IOFBF, 8192);
+		}
 	}
 	va_start(ap, fmt);
 	SDL_vsnprintf(line, sizeof(line), fmt, ap);
 	va_end(ap);
-	fprintf(np_log, "%7u %s\r\n", NP_Ms(), line);
+	np_logHeld += fprintf(np_log, "%7u %s\r\n", NP_Ms(), line);
 	/* NP27: back to NP15's way (fflush); closing and reopening the log after
 	 * each line (NP21-NP26) is no longer done */
-	if (np_logSync || !np_lazy) fflush(np_log);
+	if (np_logSync || !np_lazy) { fflush(np_log); np_logHeld = 0; }
 }
+#if NP_DIAG
+#define NPD NPL
+#else
+#define NPD(...) ((void)0)   /* release: a line reaches the card in 60 ms, too long for every key */
+#endif
 static void NP_CoreLog(enum retro_log_level level, const char *fmt, ...)
 {
 	char line[256];
@@ -300,7 +320,13 @@ static void NP_LoadSkinChoice(void)
 	char n[64];
 	size_t k;
 	FILE *f = fopen(NP_DIR "SKIN.TXT", "rb");
-	if (!f) { NPL("SKIN: ninguno elegido"); return; }
+	if (!f)
+	{
+		/* 1.54: the first time, the black one with dots (choosing None is kept) */
+		NPL("SKIN: el de fabrica");
+		NP_LoadSkin("PUNTOS.bmp");
+		return;
+	}
 	k = fread(n, 1, sizeof(n) - 1, f);
 	fclose(f);
 	n[k] = 0;
@@ -308,11 +334,9 @@ static void NP_LoadSkinChoice(void)
 	if (n[0]) NP_LoadSkin(n);
 }
 
-static void npm_splash(const char *status);
-static NP_NOINL void NP_StartScreen(const char *status)
-{
-	npm_splash(status);
-}
+static void npm_splash(void);
+static void npm_loading(void);
+static void npm_intro(void);
 static NP_NOINL void NP_Message(const char *line1, const char *line2)
 {
 	unsigned short *lcd = MG_ScreenBase();
@@ -339,6 +363,20 @@ static const unsigned char np_gamma4[5][16] = {
 	{0,4,5,7,8,9,9,10,11,12,12,13,13,14,14,15}
 };
 static int np_bright = 1;
+/* NP37: the new renderer (graphics.c). np_drawMode: 0 = line by line as in
+ * 1.53, 1 = by tiles into memory and then copied, 2 = by tiles straight to
+ * the screen memory. Pencil + 8 changes it. */
+extern int np_fastDraw, np_framePitch, np_palForce, np_zSkip;
+extern unsigned short *np_frameDst;
+extern unsigned np_zSkipT, np_zRunT, np_zSteps, np_zFound, np_zTurn;
+static int np_drawMode = 1;   /* NP38: 2 shows half drawn pictures: the phone is still sending the last one */
+int flashSaveTick(void);
+int flashSaveNow(void);
+extern unsigned np_flashWrites;
+extern unsigned np_bandSum, np_bandFrames;   /* NP39 */
+extern unsigned np_dacCount, np_dacByDma, np_dacDry; extern int np_dacPer;   /* NP41: voices */
+static unsigned np_gapMax = 0, np_gapLast = 0;   /* longest time between two frames */
+static const char *const np_drawName[3] = { "como 1.53", "nuevo con copia", "nuevo directo" };
 static NP_NOINL void NP_BuildPalette(void)
 {
 	const unsigned char *lut = np_gamma4[np_bright];
@@ -346,10 +384,11 @@ static NP_NOINL void NP_BuildPalette(void)
 	/* RACE index: b*256 + g*16 + r (the NGPC's own 0x0BGR) */
 	for (i = 0; i < 4096; i++)
 		totalpalette[i] = (lut[i & 15] << 8) | (lut[(i >> 4) & 15] << 4) | lut[(i >> 8) & 15];
+	np_palForce = 1;   /* NP37: the renderer converts its colours again */
 }
 
 /* ---------------- on-screen bar (volume / brightness) ---------------- */
-static int np_userVol = 7;          /* 0..10 */
+static int np_userVol = 8;          /* 0..10 */
 static unsigned np_osdUntil = 0;
 static int np_osdKind = 0;          /* 0 volume, 1 brightness, 2 text (NP09) */
 static char np_osdText[48];
@@ -426,7 +465,19 @@ static int NP_LoadSetting(const char *file, int def, int lo, int hi)
 	return v < lo ? lo : v > hi ? hi : v;
 }
 
+/* NP40: how fast the processor is for us now. It must be the same as at the
+ * start: if it goes down, something else is taking the time. */
+static NP_NOINL void NP_SpeedNote(const char *when)
+{
+	unsigned t0 = SDL_GetTicks(), ms;
+	NP_Spin(6000000);
+	ms = SDL_GetTicks() - t0;
+	if (ms) NPL("CPU %s: unos %u MHz para el emulador (%u ms, a los %u s)", when, (24000u + ms / 2) / ms, ms, t0 / 1000);
+}
+
 /* ---------------- sound: 8 kHz mono, adaptive cushion (MG25) ---------------- */
+extern volatile int np_audRate, np_audOpen, np_audErr, np_audWant, np_audSeq, np_audOpens, np_audErrs, np_audLast, np_audUnder;   /* NP40: np_ngageaudio.cpp */
+static int np_audSeen = 0;   /* the opening of the phone's stream the queue belongs to */
 static SDL_AudioStream *np_astream = 0;
 static int np_devFrames = 512, np_sndTarget = 1024, np_sndCuts = 0;
 static unsigned np_sndSafeSince = 0;
@@ -449,9 +500,62 @@ static NP_NOINL void NP_AudioOpen(void)
 	if (SDL_GetAudioDeviceFormat(SDL_GetAudioStreamDevice(np_astream), &dspec, &frames) && frames > 0)
 		np_devFrames = frames;
 	np_sndTarget = np_devFrames * 2;
-	NPL("SONIDO: %d Hz mono, bloques de %d muestras", NP_RATE, np_devFrames);
+	{
+		unsigned w0 = NP_Ms();
+		while (!np_audOpen && NP_Ms() - w0 < 2000) SDL_Delay(20);
+		np_audSeen = np_audOpens;
+		NPL("SONIDO: %s en %u ms, %d Hz mono, bloques de %d muestras (controlador corregido)", np_audOpen > 0 ? "abierto" : np_audOpen < 0 ? "con error" : "sin respuesta",
+			NP_Ms() - w0, NP_RATE, np_devFrames);
+	}
+}
+/* NP40 (as PicoGage 2.5.1): in the background the phone gets its sound back,
+ * and a new stream is opened on return */
+static NP_NOINL void NP_AudioRelease(void)
+{
+	if (!np_astream) return;
+	np_audWant = 0;
+	np_audSeq++;
+}
+static NP_NOINL void NP_AudioReopen(void)
+{
+	unsigned w0 = SDL_GetTicks();
+	int e0 = np_audErrs;
+	if (!np_astream) return;
+	np_audOpen = 0;
+	np_audWant = 1;
+	np_audSeq++;
+	while (!np_audOpen && SDL_GetTicks() - w0 < 1500) SDL_Delay(10);
+	if (np_audOpen > 0) np_audSeen = np_audOpens;
+	NPL("SONIDO: canal del telefono %s en %u ms; aperturas %d, errores %d (ultimo %d), vacios %d",
+		np_audOpen > 0 ? "abierto de nuevo" : "ocupado, se sigue intentando", (unsigned)(SDL_GetTicks() - w0), np_audOpens, np_audErrs - e0, np_audLast, np_audUnder);
 }
 /* one emulated frame of sound; volume applied here */
+/* NP42: what the game does with the voice channel (see tlcs900h.c) */
+static NP_NOINL void NP_VoiceReport(void)
+{
+#if NP_DIAG
+	static int lines = 0;
+	unsigned i;
+	for (i = 0; i < np_sndEvN && lines < 150; i++, lines++)
+	{
+		if (np_sndEv[i].what == 1) NPL("VOZ: empieza, desde %06X", np_sndEv[i].pc);
+		else NPL("VOZ: %02X=%02X desde %06X", np_sndEv[i].what, np_sndEv[i].data, np_sndEv[i].pc);
+	}
+	if (np_sndEvLost) NPL("VOZ: %u cambios mas", np_sndEvLost);
+	np_sndEvN = np_sndEvLost = 0;
+	for (i = 0; i < (unsigned)np_vcN; i++)
+	{
+		const unsigned char *p = get_address(np_vcCode[i] - 48);
+		char hex[150];
+		int j, k = 0;
+		if (!p) continue;
+		for (j = 0; j < 64; j++) k += SDL_snprintf(hex + k, sizeof(hex) - k, j == 48 ? "|%02X" : "%02X", p[j]);
+		NPL("VOZ: %s %06X: %s", i ? "llamada" : "rutina", np_vcCode[i], hex);
+	}
+#endif
+	np_sndEvN = np_sndEvLost = 0;
+	np_vcN = 0;
+}
 static NP_NOINL void NP_AudioFrame(void)
 {
 	int n, i, queued, gain;
@@ -462,11 +566,24 @@ static NP_NOINL void NP_AudioFrame(void)
 	sound_update((uint16_t *)np_sbuf, n * 2);
 	dac_update((uint16_t *)np_sbuf, n * 2);
 	if (!np_astream) return;
-	gain = np_userVol * 26;   /* 0..260, /256 */
+	/* NP42: the ear works by ratios: with equal steps level 1 was still loud
+	 * (a tenth of the top). Now each step is about 3 to 4 dB */
+	{
+		static const short vol[11] = { 0, 5, 8, 13, 20, 32, 51, 80, 122, 180, 256 };
+		gain = vol[np_userVol];
+	}
 	for (i = 0; i < n; i++)
 	{
 		int v = (np_sbuf[i] * gain) >> 8;
 		np_sbuf[i] = (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+	}
+	if (np_audOpens != np_audSeen)
+	{
+		/* NP40: opened again late, or lost and recovered: what waited is old sound */
+		np_audSeen = np_audOpens;
+		NPL("SONIDO: canal del telefono recuperado (apertura %d, ultimo error %d)", np_audOpens, np_audLast);
+		SDL_ClearAudioStream(np_astream);
+		np_sndTarget = np_devFrames * 2;
 	}
 	queued = SDL_GetAudioStreamQueued(np_astream) / 2;
 	if (queued == 0) { np_sndCuts++; np_sndTarget += 128; if (np_sndTarget > NP_RATE / 4) np_sndTarget = NP_RATE / 4; np_sndSafeSince = NP_Ms(); }
@@ -528,15 +645,15 @@ void MG_RemoveExceptionHandler(void);
 static int np_menuReq = 0;
 
 /* NP16: the buttons follow Menu > Controls (np_keys); the D-pad centre, the
- * green key and # stay as extra A, B and Option */
+ * green key and # stay as extra B, A and Option */
 static int NP_PadBit(SDL_Keycode k)
 {
 	static const int bits[7] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40 };
 	int i;
 	if (!k) return 0;
 	for (i = 0; i < 7; i++) if (np_keys[i] == k) return bits[i];
-	if (k == SDLK_SELECT || k == SDLK_RETURN) return 0x10;
-	if (k == SDLK_CALL) return 0x20;
+	if (k == SDLK_SELECT || k == SDLK_RETURN) return 0x20;   /* 1.54: the centre goes with 5 (B) */
+	if (k == SDLK_CALL) return 0x10;
 	if (k == SDLK_HASH) return 0x40;
 	return 0;
 }
@@ -589,6 +706,7 @@ static NP_NOINL void NP_SaveShot(const unsigned short *px)
 	SDL_free(buf);
 }
 
+static int np_benchReq = 0;
 static NP_NOINL void NP_PumpEvents(void)
 {
 	SDL_Event ev;
@@ -610,13 +728,17 @@ static NP_NOINL void NP_PumpEvents(void)
 				{
 					if (k == SDLK_UP) NP_ChangeVolume(1);
 					else if (k == SDLK_DOWN) NP_ChangeVolume(-1);
-					else if (k == SDLK_LEFT) NP_ChangeBright(1);
+					else if (k == SDLK_RIGHT) NP_ChangeBright(1);   /* 1.54: right = brighter */
 					else NP_ChangeBright(-1);
 				}
 				continue;
 			}
 			/* NP09: pencil + 5 = photos of 8 frames in a row, pencil + 0 = picture mode */
-			if (np_pen && (k == SDLK_5 || k == SDLK_0 || k == SDLK_1 || k == SDLK_7 || k == SDLK_3))
+			if (np_pen && (k == SDLK_0 || k == SDLK_1 || k == SDLK_3
+#if NP_DIAG
+				|| k == SDLK_5 || k == SDLK_7 || k == SDLK_8 || k == SDLK_9
+#endif
+				))
 			{
 				if (down && !ev.key.repeat)
 				{
@@ -642,6 +764,13 @@ static NP_NOINL void NP_PumpEvents(void)
 						NP_SaveSetting("FPS.TXT", np_fpsShow);
 					}
 					else if (k == SDLK_5) NP_StartBurst();
+					else if (k == SDLK_9) np_benchReq = 1;      /* NP37 */
+					else if (k == SDLK_8)
+					{
+						np_drawMode = (np_drawMode + 1) % 3;
+						NP_ShowText(np_drawMode == 0 ? "Dibujo: como 1.53" : np_drawMode == 1 ? "Dibujo: nuevo con copia" : "Dibujo: nuevo directo");
+						NPL("DIBUJO: %s", np_drawName[np_drawMode]);
+					}
 					else
 					{
 						np_frameMode = !np_frameMode;
@@ -673,8 +802,12 @@ static NP_NOINL void NP_BgCheck(void)
 	np_bgLast = now;
 	if (MG_Foreground()) return;
 	np_bgCount++;
+	NP_FlushSettings();
+	if (flashSaveNow()) NPL("PARTIDA: cartucho escrito al minimizar");   /* NP38 */
+	np_logSync = 1;   /* NP41: the log goes to the card now */
 	NPL("FONDO: segundo plano (vez %u, info %d)", np_bgCount, MG_ForegroundInfo());
 	if (np_astream) SDL_PauseAudioStreamDevice(np_astream);
+	NP_AudioRelease();   /* NP40 */
 	MG_PenCapture(0);
 	np_pad = 0; ngpInputState = 0; np_softL = np_softR = 0;
 	w0 = SDL_GetTicks();
@@ -687,7 +820,8 @@ static NP_NOINL void NP_BgCheck(void)
 		SDL_Delay(100);
 	}
 	MG_PenCapture(1);
-	if (np_astream) { SDL_ClearAudioStream(np_astream); SDL_ResumeAudioStreamDevice(np_astream); }
+	NP_AudioReopen();   /* NP40 */
+	if (np_astream) { SDL_ClearAudioStream(np_astream); np_sndTarget = np_devFrames * 2; SDL_ResumeAudioStreamDevice(np_astream); NP_AudioKeepAlive(); }
 	np_t0 += SDL_GetTicks() - w0;   /* the time away does not count */
 	np_bgLast = NP_Ms();
 	{
@@ -695,6 +829,8 @@ static NP_NOINL void NP_BgCheck(void)
 		if (lcd) { NP_Border(lcd, 0, 0, 176, 208); MG_ScreenUpdate(); }
 	}
 	np_fpsDirty = 1;
+	np_gapLast = 0;
+	np_logSync = 0;
 	NPL("FONDO: de vuelta despues de %u ms", (unsigned)(SDL_GetTicks() - w0));
 }
 
@@ -777,6 +913,16 @@ static NP_NOINL void NP_PcReport(void)
 	for (i = 0; i < 4 && topN[i] && len < sizeof(line) - 40; i++)
 		len += (size_t)SDL_snprintf(line + len, sizeof(line) - len, "%06X %u%%  ", topPc[i], topN[i] * 100 / n);
 	NPL("  pc mas usados (%u muestras): %s", n, line);
+	/* NP38: a place that takes this much is probably a wait loop that is not
+	 * recognised yet: its bytes tell */
+	if (topN[0] * 100 / n >= 35 && n >= 40)
+	{
+		unsigned char *p = get_address(topPc[0] - 24);
+		char hex[110];
+		len = 0; hex[0] = 0;
+		if (p) for (i = 0; i < 48; i++) len += (size_t)SDL_snprintf(hex + len, sizeof(hex) - len, "%02X%s", p[i], i == 23 ? "|" : "");
+		NPL("  ZONA %06X: %s", topPc[0], hex);
+	}
 }
 /* NP12: the same for the Z80 (sound CPU): its addresses are 0x0000-0x0FFF,
  * the shared 4 KB at mainram[0x3000] */
@@ -909,13 +1055,109 @@ void graphics_paint(unsigned char render)
 			NP_ShowText("8 fotos guardadas");
 		}
 	}
-	for (y = 0; y < 152; y++)
-		memcpy(lcd + (NP_SCR_Y + y) * 176 + NP_SCR_X, src + y * 160, 160 * 2);
+	if (!np_frameDst || !np_frameMode || !np_fastDraw)   /* NP37: otherwise it was drawn there */
+		for (y = 0; y < 152; y++)
+			memcpy(lcd + (NP_SCR_Y + y) * 176 + NP_SCR_X, src + y * 160, 160 * 2);
 	if (np_fpsDirty) NP_DrawFps(lcd);
 	NP_DrawOsd(lcd);
 	MG_ScreenUpdate();
 	np_shown++;
 	np_tPresent += NP_Ms() - t0;
+}
+
+/* NP37: where this frame's picture goes */
+static void NP_SetDraw(int mode)
+{
+	unsigned short *lcd = MG_ScreenBase();
+	np_fastDraw = mode != 0;
+	np_framePitch = 176;
+	np_frameDst = mode == 2 && np_frameMode && lcd && np_inForeground && !np_burstLeft ? lcd + NP_SCR_Y * 176 + NP_SCR_X : 0;
+}
+
+/* NP37: pencil + 9: the same 300 frames, from this very moment of the game,
+ * with each way of working; then the game goes on where it was. */
+static NP_NOINL void NP_Bench(void)
+{
+	static const struct { char id; signed char draw, z; unsigned char skip; const char *name; } v[6] = {
+		{ 'A', 0, 0, 0, "1.53: linea por linea, Z80 entero" }, { 'B', 1, 0, 0, "dibujo nuevo con copia" },
+		{ 'C', 2, 0, 0, "dibujo nuevo directo" }, { 'D', 2, 1, 0, "directo + Z80 sin esperas" },
+		{ 'E', 0, 0, 1, "sin dibujar, Z80 entero" }, { 'F', 0, 1, 1, "sin dibujar, Z80 sin esperas" } };
+	static int count = 0;
+	int size = state_get_size(), k, f;
+	unsigned char *st = (unsigned char *)malloc(size);
+	unsigned base = 0, ref[2] = { 0, 0 };
+	SoundChip tone, noise;
+	int frac = np_sndFrac;
+	extern int sndCycles, ngOverflow, timer0, timer1, timer2, timer3;
+	int sv[6];
+	if (!st) { NP_ShowText("Sin memoria para la prueba"); return; }
+	NPL("  imagen: %s", np_frameMode ? "completa" : "linea por linea");
+	count++;
+	NPL("PRUEBA %d: 300 cuadros por variante (estado %d bytes)", count, size);
+	NP_ShowText("Prueba: espera 30 segundos");
+	state_store_mem(st);
+	tone = toneChip; noise = noiseChip;
+	sv[0] = sndCycles; sv[1] = ngOverflow; sv[2] = timer0; sv[3] = timer1; sv[4] = timer2; sv[5] = timer3;
+	for (k = 0; k < 6; k++)
+	{
+		unsigned t0, ms, h = 2166136261u, z0, z1, i, tSkip, tRun;
+		const unsigned *w;
+		state_restore_mem(st);
+		toneChip = tone; noiseChip = noise;
+		sndCycles = sv[0]; ngOverflow = sv[1]; timer0 = sv[2]; timer1 = sv[3]; timer2 = sv[4]; timer3 = sv[5];
+		np_sndFrac = frac;
+		system_sound_dacClear();
+		ngpInputState = 0;
+		NP_SetDraw(v[k].draw);
+		np_palForce = 1;
+		np_zSkip = v[k].z;
+		tSkip = np_zSkipT; tRun = np_zRunT; z0 = np_zSteps; z1 = np_zFound;
+		t0 = NP_Ms();
+		for (f = 0; f < 300; f++)
+		{
+			int n;
+			np_sec = 1;
+			tlcs_execute(NP_CPU_FREQ / 60, v[k].skip);
+			np_sec = 5;
+			np_sndFrac += NP_RATE; n = np_sndFrac / 60; np_sndFrac -= n * 60;
+			sound_update((uint16_t *)np_sbuf, n * 2);
+			dac_update((uint16_t *)np_sbuf, n * 2);
+			for (i = 0; i < (unsigned)n; i++) h = (h ^ (unsigned short)np_sbuf[i]) * 16777619u;
+			np_sec = 0;
+			if (!(f & 3)) NP_AudioKeepAlive();
+		}
+		ms = NP_Ms() - t0;
+		for (w = (const unsigned *)mainram, i = 0; i < (64 + 32) * 256; i++) h = (h ^ w[i]) * 16777619u;
+		{
+			/* the last picture, as it is on the screen */
+			unsigned p = 2166136261u;
+			unsigned short *lcd = MG_ScreenBase();
+			int x, y;
+			if (lcd && !v[k].skip)
+				for (y = 0; y < 152; y++) for (x = 0; x < 160; x++) p = (p ^ lcd[(NP_SCR_Y + y) * 176 + NP_SCR_X + x]) * 16777619u;
+			if (k == 0) { ref[0] = h; ref[1] = p; base = ms; }
+			tRun = np_zRunT - tRun; tSkip = np_zSkipT - tSkip;
+			NPL("  %c %-34s %u.%02u ms por cuadro (%d%%)  sonido y memoria %s, imagen %s; Z80 saltado %u%%, pasos %u, pruebas %u, vuelta %u", v[k].id, v[k].name,
+				ms / 300, (ms % 300) / 3, base ? (int)((ms * 100) / base) : 0, h == ref[0] ? "IGUAL" : "DISTINTO",
+				v[k].skip ? "-" : p == ref[1] ? "IGUAL" : "DISTINTA", tRun ? (unsigned)((unsigned long long)tSkip * 100 / tRun) : 0, np_zSteps - z0, np_zFound - z1, np_zTurn);
+		}
+	}
+	state_restore_mem(st);
+	toneChip = tone; noiseChip = noise;
+	sndCycles = sv[0]; ngOverflow = sv[1]; timer0 = sv[2]; timer1 = sv[3]; timer2 = sv[4]; timer3 = sv[5];
+	np_sndFrac = frac;
+	system_sound_dacClear();
+	free(st);
+	np_zSkip = 1;
+	np_palForce = 1;
+	ngpInputState = np_pad;
+	NP_SetDraw(np_drawMode);
+	{
+		char t[48];
+		SDL_snprintf(t, sizeof(t), "Prueba %d lista", count);
+		NP_ShowText(t);
+	}
+	NPL("PRUEBA %d: lista", count);
 }
 
 /* ---------------- main loop ---------------- */
@@ -1014,7 +1256,7 @@ static NP_NOINL int NP_ChooseGame(void)
 	else pick = npm_selectGame(cur, 1);
 	if (pick < 0) { NPL("JUEGOS: salir desde la lista"); return 0; }
 	SDL_snprintf(np_rom, sizeof(np_rom), "%s%s", NP_DIR, npm_roms[pick]);
-	npm_splash(NPT("Cargando...", "Loading...", "Carregando...", "Caricamento...", "Chargement...", "Memuat..."));
+	npm_loading();
 	return 1;
 }
 
@@ -1035,9 +1277,11 @@ static void NP_Run(void)
 	np_lang = NP_LoadSetting("MENU_IDIOMA.TXT", 0, 0, 5);
 	npm_loadKeys();
 	/* NP27: the crash handler (NP18-NP26) is no longer installed: it never wrote anything */
-	if (!NP_Alloc() || !NP_ChooseGame() || !NP_LoadGame(np_rom))
+	if (!NP_Alloc()) return;
+	npm_intro();   /* 1.55 */
+	if (np_quit || !NP_ChooseGame() || !NP_LoadGame(np_rom))
 		return;
-	np_userVol = NP_LoadSetting("VOLUMEN.TXT", 7, 0, 10);
+	np_userVol = NP_LoadSetting("VOLUMEN.TXT", 8, 0, 10);   /* NP42: 8 of the new curve */
 	np_bright = NP_LoadSetting("BRILLO.TXT", 1, 0, 4);
 	NP_BuildPalette();
 	{
@@ -1054,28 +1298,28 @@ static void NP_Run(void)
 	{
 		FILE *f = fopen(NP_DIR "SINRELLENO.TXT", "rb");
 		if (f) { fclose(f); np_noFill = 1; }
-		NPL("SONIDO: silencio en las pausas %s", np_noFill ? "APAGADO (existe SINRELLENO.TXT)" : "activo");
+		NPD("SONIDO: silencio en las pausas %s", np_noFill ? "APAGADO (existe SINRELLENO.TXT)" : "activo");
 	}
 	{
 		FILE *f = fopen(NP_DIR "SINSALTO.TXT", "rb");
 		if (f) { fclose(f); np_idleOff = 1; }
-		NPL("BUCLES DE ESPERA: %s", np_idleOff ? "sin saltar (existe SINSALTO.TXT)" : "se saltan");
+		NPD("BUCLES DE ESPERA: %s", np_idleOff ? "sin saltar (existe SINSALTO.TXT)" : "se saltan");
 		{
 			extern int np_planeOld;   /* NP34 */
 			FILE *g = fopen(NP_DIR "PLANOS_VIEJO.TXT", "rb");
 			if (g) { fclose(g); np_planeOld = 1; }
-			NPL("FONDOS: %s", np_planeOld ? "forma vieja (existe PLANOS_VIEJO.TXT)" : "rapidos (NP34)");
+			NPD("FONDOS: %s", np_planeOld ? "forma vieja (existe PLANOS_VIEJO.TXT)" : "rapidos (NP34)");
 		}
 		{
 			extern int np_blockOld;   /* NP35 */
 			FILE *g = fopen(NP_DIR "BLOQUES_VIEJO.TXT", "rb");
 			if (g) { fclose(g); np_blockOld = 1; }
-			NPL("COPIAS LDIR: %s", np_blockOld ? "forma vieja (existe BLOQUES_VIEJO.TXT)" : "rapidas (NP35)");
+			NPD("COPIAS LDIR: %s", np_blockOld ? "forma vieja (existe BLOQUES_VIEJO.TXT)" : "rapidas (NP35)");
 		}
-		np_frameMode = NP_LoadSetting("IMAGEN.TXT", 1, 0, 1);
+		np_frameMode = NP_LoadSetting("IMAGEN.TXT", 0, 0, 1);   /* 1.54: line by line is exact and now fast */
 		np_fpsShow = NP_LoadSetting("FPS.TXT", 1, 0, 1);
 		np_z80Double = NP_LoadSetting("Z80.TXT", 0, 0, 1);
-		NPL("Z80: %s", np_z80Double ? "doble (como RACE)" : "velocidad real");   /* NP10: whole picture by default */
+		NPD("Z80: %s", np_z80Double ? "doble (como RACE)" : "velocidad real");   /* NP10: whole picture by default */
 		NPL("IMAGEN: modo %s", np_frameMode ? "completa" : "linea por linea");
 	}
 	NP_LoadSkinChoice();   /* NP31 */
@@ -1084,11 +1328,13 @@ static void NP_Run(void)
 	np_fpsDirty = 1;
 	np_lazy = 1;
 	/* NP29: the first 10 s are no longer logged frame by frame */
+#if NP_DIAG
 	{
 		int r = MG_ProfStart(&np_sec, np_prof, &np_profStop, (volatile unsigned *)&gen_regsPC, np_pcBuf, &np_pcIdx,
 			(volatile unsigned *)&Z80.regs.Z80PC, np_zBuf, &np_zIdx);
 		NPL("PERFIL: hilo de muestreo %s (%d)", r == 0 ? "activo" : "no se pudo crear", r);
 	}
+#endif
 	next = NP_Ms();
 	lastRep = NP_Ms();
 	while (!np_quit)
@@ -1097,14 +1343,20 @@ static void NP_Run(void)
 		int skip = 0;
 		t0 = NP_Ms();
 		NP_PumpEvents();
-		if (np_menuReq)
+		if (np_benchReq || np_menuReq)
 		{
+			if (np_benchReq) { np_benchReq = 0; NP_Bench(); }   /* NP37 */
+			else
+			{
 			np_menuReq = 0;
 			NP_FlushSettings();
+			if (flashSaveNow()) NPL("PARTIDA: cartucho escrito al abrir el menu");   /* NP38 */
 			NP_Menu();
+			}
 			np_step = "juego";
 			if (np_quit) break;
 			np_logSync = 0;   /* NP29: no frame-by-frame log after the menu */
+			np_gapLast = 0;
 			next = NP_Ms(); nextFrac = 0;
 			/* NP31: the menu time does not count in the speed figures (NP30
 			 * showed "122 emulated/s"), and the sound starts again with its
@@ -1123,6 +1375,8 @@ static void NP_Run(void)
 			continue;
 		}
 		t1 = NP_Ms(); rPump += t1 - t0;
+		if (np_gapLast && t1 - np_gapLast > np_gapMax && t1 > np_gapLast) np_gapMax = t1 - np_gapLast;
+		np_gapLast = t1;
 		NP_BgCheck();
 		now = NP_Ms(); rBg += now - t1;
 		if (now < lastRep) lastRep = now;   /* the clock was moved back after a background pause */
@@ -1140,6 +1394,7 @@ static void NP_Run(void)
 		t0 = NP_Ms();
 		{
 			unsigned p0 = np_tPresent;
+			NP_SetDraw(np_drawMode);   /* NP37 */
 			np_sec = 1;
 			rtc_tick_frame();
 			tlcs_execute(NP_CPU_FREQ / 60, skip);
@@ -1167,8 +1422,11 @@ static void NP_Run(void)
 			np_sec = 0;
 			rDelays++; rDelayAsk += ask; rDelayGot += NP_Ms() - now;
 		}
+		if (np_sndEvN) NP_VoiceReport();   /* NP42 */
+		if (flashSaveTick()) { NPL("PARTIDA: cartucho escrito en la tarjeta (%u bytes cambiados hasta ahora)", np_flashWrites); NP_AudioKeepAlive(); next = NP_Ms(); nextFrac = 0; }   /* NP38 */
 		if ((frames & 255) == 0) MG_KeepAwake();
-		if ((np_pendVol || np_pendBright) && NP_Ms() - np_pendAt > 2000) NP_FlushSettings();
+		/* 1.54: volume and brightness are not written while playing (the card
+		 * takes up to half a second): the menu, the background and the exit do it */
 		/* NP12: fps counter, once a second */
 		now = NP_Ms();
 		if (!fpsT0 || now < fpsT0) { fpsT0 = now; fpsFrames = frames; fpsShown = np_shown; }
@@ -1182,11 +1440,14 @@ static void NP_Run(void)
 			np_fpsDirty = 1;
 			fpsT0 = now; fpsFrames = frames; fpsShown = np_shown;
 		}
-		if (NP_Ms() - lastRep >= 5000)
+		if (NP_Ms() - lastRep >= (NP_DIAG ? 15000u : 60000u) && np_logHeld < NP_LOGBUF - 4000)   /* NP41: every 15 s, and never a write while playing */
 		{
 			unsigned el = NP_Ms() - lastRep;
+#if NP_DIAG
 			unsigned known = rCoreDraw + rCoreSkip + rPresent + rSnd + rPump + rBg + rDelayGot;
+#endif
 			NPL("VELOCIDAD: %u emulados/s, %u mostrados/s en %u ms", rFrames * 1000 / el, (np_shown - rShown) * 1000 / el, el);
+#if NP_DIAG
 			NPL("  nucleo: %u ms en %u cuadros dibujados (%u por cuadro), %u ms en %u sin dibujar (%u por cuadro)",
 				rCoreDraw, rDraw, rDraw ? rCoreDraw / rDraw : 0, rCoreSkip, rSkip, rSkip ? rCoreSkip / rSkip : 0);
 			NPL("  pantalla %u ms, sonido %u ms, teclas %u ms, fondo %u ms, esperas %u veces (pedidas %u ms, reales %u ms), resto %d ms",
@@ -1203,6 +1464,16 @@ static void NP_Run(void)
 					st ? (unsigned)(((unsigned long long)np_haltStates * 100) / st) : 0, np_idleCount,
 					st ? (unsigned)(((unsigned long long)np_idleStates * 100) / st) : 0);
 			}
+			NPL("  dibujo: %s; Z80: saltado %u%%, %u pruebas de %u, vuelta de %u instrucciones", np_drawName[np_drawMode],
+				np_zRunT ? (unsigned)((unsigned long long)np_zSkipT * 100 / np_zRunT) : 0, np_zFound, np_zSteps, np_zTurn);
+			if (np_bandFrames)
+				NPL("  imagen: %s, %u.%u tramos por cuadro", np_frameMode ? "completa" : "linea por linea", np_bandSum / np_bandFrames, np_bandSum * 10 / np_bandFrames % 10);
+			else NPL("  imagen: %s", np_frameMode ? "completa" : "linea por linea");
+			NPL("  voz: %u muestras a %d Hz (%u por DMA), vacios %u; paron mas largo %u ms", np_dacCount, 6144000 / (np_dacPer > 0 ? np_dacPer : 768), np_dacByDma, np_dacDry, np_gapMax);
+#endif
+			np_dacCount = np_dacByDma = np_dacDry = np_gapMax = 0;
+			np_bandSum = np_bandFrames = 0;
+			np_zSkipT = np_zRunT = np_zSteps = np_zFound = 0;
 			np_tlcsInstr = np_haltStates = np_haltCount = np_idleStates = np_idleCount = 0; { extern unsigned np_blockElems; np_blockElems = 0; }
 			lastRep = NP_Ms(); rFrames = 0; rShown = np_shown;
 			rCoreDraw = rDraw = rCoreSkip = rSkip = rSnd = rPump = rBg = rDelayAsk = rDelayGot = rDelays = rPresent = 0;
@@ -1215,9 +1486,12 @@ static void NP_Run(void)
 	NPL("SALIR: fin del bucle");
 	NPL("RESUMEN: %u cuadros emulados, %u mostrados, %u sin dibujar", frames, np_shown, skipped);
 	NPL("RESUMEN: nucleo %u ms, sonido %u ms, pantalla %u ms (en %u ms)", tCore, tSnd, np_tPresent, NP_Ms());
-	NPL("RESUMEN: sonido %u cortes; segundo plano %u veces", np_sndCuts, np_bgCount);
+	NPL("RESUMEN: sonido %u cortes; segundo plano %u veces; canal: aperturas %d, errores %d, vacios %d", np_sndCuts, np_bgCount, np_audOpens, np_audErrs, np_audUnder);
+#if NP_DIAG
+	NP_SpeedNote("al salir");
 	NP_HotSummary();
 	NP_ZSummary();
+#endif
 	np_step = "salir: pantalla";
 	npm_exitScreen();
 	np_step = "salir: guardar cartucho";
@@ -1244,6 +1518,7 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 	NPL("pantalla directa=%s, lapiz=%d", MG_ScreenBase() ? "SI" : "NO", MG_PenInit());
 #ifdef __VERSION__
 	NPL("compilador C: %s", __VERSION__);
+#if NP_DIAG
 	{
 		/* NP33: processor speed, roughly: a loop of 4 cycles per turn
 		 * (subs 1 + taken branch 3 on the ARM920T) */
@@ -1253,8 +1528,9 @@ SDL_AppResult SDL_AppInit(void **appstate, int argc, char *argv[])
 		if (ms) NPL("CPU: unos %u MHz (%u ms para 48 millones de ciclos)", (48000u + ms / 2) / ms, ms);
 	}
 #endif
+#endif
 	np_lang = NP_LoadSetting("MENU_IDIOMA.TXT", 0, 0, 5);
-	NP_StartScreen(NPT("Cargando...", "Loading...", "Carregando...", "Caricamento...", "Chargement...", "Memuat..."));
+	npm_splash();   /* 1.55: npm_intro keeps it on the screen */
 	return SDL_APP_CONTINUE;
 }
 
@@ -1343,6 +1619,10 @@ SDL_AppResult SDL_AppIterate(void *appstate)
 	np_done = 1;
 	NPL("FIN: volviendo a SDL");
 	if (np_astream) { SDL_DestroyAudioStream(np_astream); np_astream = 0; NPL("FIN: sonido cerrado"); }
+	/* 1.54: SDL's own sound driver took 3 s to close, and the exit screen was
+	 * seen meanwhile; the corrected one closes at once. The same 3.7 s as
+	 * 1.53, once everything is saved and closed. */
+	if (np_exitAt) while (SDL_GetTicks() - np_exitAt < 3700) SDL_Delay(50);
 	return SDL_APP_SUCCESS;
 }
 

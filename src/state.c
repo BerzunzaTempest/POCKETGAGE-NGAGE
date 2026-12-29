@@ -319,6 +319,7 @@ static int state_restore(race_state_t *rs)
   /* Memory */
   memcpy(mainram, rs->ram, sizeof(rs->ram));
   memcpy(&mainram[0x20000], rs->cpuram, sizeof(rs->cpuram));
+  { extern unsigned int ngpRunning; ngpRunning = cpuram[0xB9] == 0x55; }   /* NP41: it was not kept */
 
   /* Reinitialize TLCS (mainly redirect pointers) */
   tlcs_reinit();

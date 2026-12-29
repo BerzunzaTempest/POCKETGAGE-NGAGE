@@ -219,22 +219,14 @@ static INLINE void tlcsMemWriteB(unsigned int addr, unsigned char data)
                Write_SoundChipTone(data); /*Flavor SN76496Write(0, data); */
             break;
          case 0xA2:	/* L CH DAC Control Register */
-            ngpSoundExecute();
-            if (cpuram[0xB8] == 0xAA)
-               dac_writeL(data); /*Flavor DAC_data_w(0,data); */
+            dac_writeL(data);   /* NP41 */
+            break;
+         case 0xA3:	/* R CH DAC Control Register */
+            dac_writeR(data);
             break;
          case 0xB8:	/* Z80 Reset */
          case 0xB9:	/* Sourd Source Reset Control Register */
-            switch(data)
-            {
-               case 0x55:
-                  ngpSoundStart();
-                  break;
-               case 0xAA:
-                  ngpSoundExecute();
-                  ngpSoundOff();
-                  break;
-            }
+            ngpSoundControl(addr, data);   /* NP41 */
             break;
          case 0xBA:
             ngpSoundExecute();

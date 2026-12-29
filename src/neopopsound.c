@@ -40,10 +40,7 @@ SoundChip toneChip;
 SoundChip noiseChip;
 
 /* ==== DAC */
-#define DAC_BUFFERSIZE		(256 * 1024) /* at (256 * 1024) the PC version will crash on MS2 intro */
 
-int dacLBufferRead, dacLBufferWrite, dacLBufferCount;
-uint16_t dacBufferL[DAC_BUFFERSIZE];
 int fixsoundmahjong;
 
 /* ============================================================================= */
@@ -75,54 +72,6 @@ static uint32_t UpdateStep = 0;	/* Number of steps during one sample. */
 #define min(a,b) (a<b?a:b)
 
 /* ============================================================================= */
-
-static uint16_t sample_chip_tone(void)
-{
-   int i;
-   int vol[3];
-   unsigned int out;
-
-   /* vol[] keeps track of how long each square wave stays */
-   /* in the 1 position during the sample period. */
-   vol[0] = vol[1] = vol[2] = /*vol[3] = */ 0;
-
-   for (i = 0; i < 3; i++)
-   {
-      if (toneChip.Output[i]) vol[i] += toneChip.Count[i];
-      toneChip.Count[i] -= STEP;
-
-      /* Period[i] is the half period of the square wave. Here, in each */
-      /* loop I add Period[i] twice, so that at the end of the loop the */
-      /* square wave is in the same status (0 or 1) it was at the start. */
-      /* vol[i] is also incremented by Period[i], since the wave has been 1 */
-      /* exactly half of the time, regardless of the initial position. */
-      /* If we exit the loop in the middle, Output[i] has to be inverted */
-      /* and vol[i] incremented only if the exit status of the square */
-      /* wave is 1. */
-
-      while (toneChip.Count[i] <= 0)
-      {
-         toneChip.Count[i] += toneChip.Period[i];
-         if (toneChip.Count[i] > 0)
-         {
-            toneChip.Output[i] ^= 1;
-            if (toneChip.Output[i]) vol[i] += toneChip.Period[i];
-            break;
-         }
-         toneChip.Count[i] += toneChip.Period[i];
-         vol[i] += toneChip.Period[i];
-      }
-      if (toneChip.Output[i]) vol[i] -= toneChip.Count[i];
-   }
-
-   out = vol[0] * toneChip.Volume[0] + vol[1] * toneChip.Volume[1] +
-      vol[2] * toneChip.Volume[2];
-
-   if (out > MAX_OUTPUT_STEP)
-      out = MAX_OUTPUT_STEP;
-
-   return out>>STEP_SHIFT;
-}
 
 /* ============================================================================= */
 
@@ -183,22 +132,93 @@ static int dcblock_xprev = 0;
 static int dcblock_yq = 0;            /* y << 6 */
 static int dcblock_rq = 32511;        /* exp(-2*pi*10/8000) in Q15; set in sound_init */
 
+/* NP37: the same sound, channel by channel for the whole frame instead of
+ * all channels sample by sample. A silent tone channel only needs its state
+ * at the end, which takes one division instead of a loop per sample (many
+ * games leave unused channels at the highest frequency, 24 turns a sample). */
+#define NP_SNDMAX 400
+static unsigned int np_mix[NP_SNDMAX];
+static void np_toneBlock(int c, int n)
+{
+   unsigned int *o = np_mix, *e = np_mix + n;
+   const int period = toneChip.Period[c];
+   const unsigned int v = toneChip.Volume[c];
+   int count = toneChip.Count[c], on = toneChip.Output[c];
+   if (!v)
+   {
+      count -= n * STEP;
+      if (count <= 0)
+      {
+         unsigned int k = (unsigned int)(-count) / (unsigned int)period + 1;
+         count += (int)(k * period);
+         on ^= k & 1;
+      }
+   }
+   else while (o < e)
+   {
+      int left = count - STEP;
+      if (left > 0)
+      {
+         /* no change of the wave during this sample */
+         count = left;
+         if (on) *o += STEP * v;
+      }
+      else
+      {
+         int vol = on ? count : 0;
+         count = left;
+         while (count <= 0)
+         {
+            count += period;
+            if (count > 0)
+            {
+               on ^= 1;
+               if (on) vol += period;
+               break;
+            }
+            count += period;
+            vol += period;
+         }
+         if (on) vol -= count;
+         *o += vol * v;
+      }
+      o++;
+   }
+   toneChip.Count[c] = count;
+   toneChip.Output[c] = on;
+}
+
 void sound_update(uint16_t* chip_buffer, int length_bytes)
 {
-   length_bytes >>= 1; /* turn it into words */
-   while (length_bytes)
+   int left = length_bytes >> 1; /* words */
+   while (left)
    {
-      /* Mix a mono track out of: (Tone + Noise) >> 1, then remove DC. */
-      int x = (sample_chip_tone() + sample_chip_noise()) >> 1;
-      int s;
-      dcblock_yq = ((x - dcblock_xprev) << 6) + (int)(((long long)dcblock_yq * dcblock_rq) >> 15);
-      dcblock_xprev = x;
-      s = (dcblock_yq + (dcblock_yq >= 0 ? 32 : -32)) >> 6;
-      if (s >  32767) s =  32767;
-      if (s < -32768) s = -32768;
-      *(chip_buffer++) = (uint16_t)(int16_t)s;
-
-      length_bytes--;
+      int n = left > NP_SNDMAX ? NP_SNDMAX : left, i;
+      int yq = dcblock_yq, xprev = dcblock_xprev;
+      const int rq = dcblock_rq, noise = noiseChip.Volume[3] != 0;
+      left -= n;
+      memset(np_mix, 0, n * sizeof(np_mix[0]));
+      np_toneBlock(0, n);
+      np_toneBlock(1, n);
+      np_toneBlock(2, n);
+      for (i = 0; i < n; i++)
+      {
+         /* Mix a mono track out of: (Tone + Noise) >> 1, then remove DC. */
+         unsigned int out = np_mix[i];
+         int x, s;
+         if (out > MAX_OUTPUT_STEP) out = MAX_OUTPUT_STEP;
+         x = out >> STEP_SHIFT;
+         if (noise) x += sample_chip_noise();
+         x >>= 1;
+         yq = ((x - xprev) << 6) + (int)(((long long)yq * rq) >> 15);
+         xprev = x;
+         s = (yq + (yq >= 0 ? 32 : -32)) >> 6;
+         if (s >  32767) s =  32767;
+         if (s < -32768) s = -32768;
+         *(chip_buffer++) = (uint16_t)(int16_t)s;
+      }
+      dcblock_yq = yq;
+      dcblock_xprev = xprev;
    }
 }
 
@@ -280,77 +300,156 @@ void WriteSoundChip(SoundChip* chip, uint8_t data)
 
 /* ============================================================================= */
 
+/* NP41: the voice channel (DAC). Until 1.53 each byte written was repeated 5
+ * or 6 times (44100 Hz of output); here the output is 8000 Hz, so voices came
+ * out 5.5 times too slow and low: a rumble the phone's speaker cannot play.
+ * Now the bytes wait in a queue and are played at the speed the game sends
+ * them: exactly as recorded when that is 8000 Hz (the usual), converted
+ * otherwise. */
+unsigned int np_dacT = 0;            /* states run since the last dac_update */
+int np_dacAdd = 0;                   /* moment of a transfer made by a timer, after np_dacT; 0 = by the program */
+int np_dacDmaPer = 0;                /* states between those transfers */
+unsigned np_dacCount = 0, np_dacByDma = 0, np_dacDry = 0;   /* for the log */
+int np_dacPer = 768;
+#define NP_DACQ 2048
+static short np_dacQ[NP_DACQ];
+static unsigned int np_dacW = 0, np_dacR0 = 0;   /* written, read */
+static int np_dacFrac = 0, np_dacV = 0, np_dacQuiet = 0, np_dacGo = 0;
+static unsigned int np_dacFirst = 0, np_dacLast = 0, np_dacRun = 0;   /* moments (np_dacBase + np_dacT) of a steady run and its length */
+static unsigned int np_dacBase = 0, np_dacPairT = 0;
+static unsigned char np_dacL = 0x80, np_dacR = 0x80, np_dacSeen = 0;   /* 1 left, 2 right used lately */
+
+static void np_dacPut(void)
+{
+   unsigned int t = np_dacBase + np_dacT + np_dacAdd;
+   int v;
+   if (np_dacSeen == 3) v = (np_dacL + np_dacR - 0x100) << 7;
+   else v = ((np_dacSeen == 2 ? np_dacR : np_dacL) - 0x80) << 8;
+   np_dacCount++;
+   if (np_dacAdd) { np_dacByDma++; np_dacPer = np_dacDmaPer; np_dacRun = 0; }
+   else
+   {
+      /* written by the program: the speed is measured */
+      if (!np_dacRun || t - np_dacLast > 6144000) np_voiceStart();   /* NP42: a second without voices */
+      if (!np_dacRun || t - np_dacLast > 4000) { np_dacFirst = t; np_dacRun = 0; }
+      np_dacRun++;
+      np_dacLast = t;
+      if (np_dacRun >= 16)
+      {
+         int per = (int)((t - np_dacFirst) / (np_dacRun - 1));
+         np_dacPer = per < 96 ? 96 : per;
+         if (np_dacRun >= 2000) { np_dacFirst += (t - np_dacFirst) / 2; np_dacRun = (np_dacRun + 1) / 2; }
+      }
+   }
+   if (np_dacW - np_dacR0 >= NP_DACQ) np_dacR0++;
+   np_dacQ[np_dacW++ & (NP_DACQ - 1)] = (short)v;
+}
 void dac_writeL(unsigned char data)
 {
-   unsigned i;
-   static int conv=5;
-
    if (neopop_audio_accurate)
    {
       /* In band-limited mode the DAC change is emitted as a Blip transition at
-       * the current timestamp; the fast-path ring buffer below is bypassed. */
+       * the current timestamp. */
       neopop_blip_dac(data);
       return;
    }
-
-   /* pretend that conv=5.5 (44100/8000) conversion factor */
-
-   if(conv==5)
-      conv=6;
-   else
-   {
-      conv=5;
-
-      /* Arregla el sonido del Super Real Mahjong */
-      if (fixsoundmahjong>500)
-         conv=3;
-   }    
-
-
-   for(i=0;i<conv;i++)
-   {
-      /* Write to buffer */
-      dacBufferL[dacLBufferWrite++] = (data-0x80)<<8;
-
-      if (dacLBufferWrite == DAC_BUFFERSIZE)
-         dacLBufferWrite = 0;
-
-      /* Overflow? */
-      dacLBufferCount++;
-      if (dacLBufferCount == DAC_BUFFERSIZE)
-         dacLBufferCount = 0;
-   }
-
+   np_dacL = data;
+   np_dacSeen |= 1;
+   np_dacPairT = np_dacBase + np_dacT + np_dacAdd + 1;
+   np_dacPut();
 }
- 
+void dac_writeR(unsigned char data)
+{
+   if (neopop_audio_accurate) return;
+   np_dacR = data;
+   np_dacSeen |= 2;
+   if (np_dacPairT == np_dacBase + np_dacT + np_dacAdd + 1 && np_dacW != np_dacR0)
+   {
+      /* both sides at once: one sample */
+      np_dacPairT = 0;
+      np_dacQ[(np_dacW - 1) & (NP_DACQ - 1)] = (short)((np_dacL + np_dacR - 0x100) << 7);
+   }
+   else np_dacPut();
+}
+static void np_dacMix(uint16_t *o, int v)
+{
+   int s = (int)(int16_t)*o + v;
+   if (s >  32767) s =  32767;
+   if (s < -32768) s = -32768;
+   *o = (uint16_t)(int16_t)s;
+}
 void dac_update(uint16_t* dac_buffer, int length_bytes)
 {
-	while (length_bytes > 1)
-	{
-		/* Mix the DAC sample onto the PSG output. A clamped additive mix is
-		 * correct; the previous bitwise OR discarded the DAC contribution
-		 * whenever its bits overlapped the PSG sample (and produced garbage
-		 * for negative DAC values). */
-		{
-			int s = (int)(int16_t)*dac_buffer + (int)(int16_t)dacBufferL[dacLBufferRead];
-			if (s >  32767) s =  32767;
-			if (s < -32768) s = -32768;
-			*dac_buffer = (uint16_t)(int16_t)s;
-		}
-		dac_buffer++;
-		dacBufferL[dacLBufferRead] = 0;  /* silence? */
-
-		length_bytes -= 2;	/* 1 byte = 8 bits */
-
-		if (dacLBufferCount > 0)
-		{
-			dacLBufferCount--;
-
-			/* Advance the DAC read */
-			if (++dacLBufferRead == DAC_BUFFERSIZE)
-				dacLBufferRead = 0;
-		}
-	}
+   int n = length_bytes >> 1, have = (int)(np_dacW - np_dacR0), i = 0, step, v = np_dacV;
+   np_dacBase += np_dacT;
+   np_dacT = 0;
+   if (n <= 0) return;
+   if (!have)
+   {
+      np_dacGo = 0; np_dacFrac = 0;
+      if (++np_dacQuiet > 30) np_dacSeen = 0;
+      /* nothing left: the level goes back to the middle */
+      for (; i < n && v; i++)
+      {
+         np_dacMix(dac_buffer + i, v);
+         v = v > 32 ? v - (v >> 5) : v < -32 ? v + (-v >> 5) : 0;
+      }
+      np_dacV = v;
+      return;
+   }
+   np_dacQuiet = 0;
+   step = np_dacPer >= 752 && np_dacPer <= 776 ? 256 : 768 * 256 / np_dacPer;   /* of the queue for each output sample, 24.8 */
+   if (step < 1) step = 1;
+   if (!np_dacGo)
+   {
+      /* it starts: late enough for the queue not to run dry (6 samples) */
+      int wait = n - (have << 8) / step + 6;
+      np_dacGo = 1;
+      for (; i < n && i < wait; i++) if (v) np_dacMix(dac_buffer + i, v);
+   }
+   for (; i < n; i++)
+   {
+      if (step == 256 && !np_dacFrac)
+      {
+         if (np_dacW == np_dacR0) { np_dacDry++; }
+         else
+         {
+            v = np_dacQ[np_dacR0++ & (NP_DACQ - 1)];
+            if (np_dacW - np_dacR0 > 320 && !(i & 63)) np_dacR0++;   /* too late: catch up little by little */
+         }
+         np_dacMix(dac_buffer + i, v);
+      }
+      else
+      {
+         int left = step, acc = 0;
+         while (left > 0)
+         {
+            int room = 256 - np_dacFrac, k = room < left ? room : left;
+            if (np_dacW == np_dacR0) { acc += v * left; np_dacFrac = 0; np_dacDry++; break; }
+            v = np_dacQ[np_dacR0 & (NP_DACQ - 1)];
+            acc += v * k;
+            left -= k;
+            np_dacFrac += k;
+            if (np_dacFrac >= 256) { np_dacFrac = 0; np_dacR0++; }
+         }
+         if (np_dacW - np_dacR0 > 640 && !(i & 31)) np_dacR0++;
+         np_dacMix(dac_buffer + i, acc / step);
+      }
+   }
+   np_dacV = v;
+}
+static void np_dacReset(void)
+{
+   np_dacT = np_dacBase = np_dacW = np_dacR0 = np_dacRun = np_dacPairT = 0;
+   np_dacAdd = np_dacFrac = np_dacV = np_dacQuiet = np_dacGo = 0;
+   np_dacPer = 768; np_dacL = np_dacR = 0x80; np_dacSeen = 0;
+}
+/* NP41: 0xB8 = 0xAA: the tone chip is off (the voice channel is used) */
+void np_psgReset(void)
+{
+   int i;
+   for (i = 0; i < 4; i++) toneChip.Volume[i] = noiseChip.Volume[i] = 0;
+   for (i = 1; i < 8; i += 2) toneChip.Register[i] = noiseChip.Register[i] = 0x0F;
 }
 
 /*============================================================================= */
@@ -419,13 +518,7 @@ void sound_init(int SampleRate)
 	}
 	VolTable[15] = 0;
 
-	/* Clear the DAC buffer */
-	for (i = 0; i < DAC_BUFFERSIZE; i++)
-		dacBufferL[i] = 0;
-
-	dacLBufferCount = 0;
-	dacLBufferRead  = 0;
-	dacLBufferWrite = 0;
+	np_dacReset();
 
 	/* Initialise the band-limited (accurate) path as well; it is only used
 	 * when neopop_audio_accurate is set, but keeping it in sync here means a
@@ -434,6 +527,13 @@ void sound_init(int SampleRate)
 }
 
 /* ============================================================================= */
+
+/* NP37 (test): empties the DAC queue, so that each run starts alike */
+void system_sound_dacClear(void)
+{
+   np_dacReset();
+   dcblock_xprev = dcblock_yq = 0;
+}
 
 void system_sound_chipreset(int sample_rate)
 {

@@ -181,7 +181,9 @@ void ngpBiosSYSFONTSET(unsigned char *pt, char trans, char font)
 {
    int				i,j;
    unsigned char	data, line;
+   extern void np_vramFlush(void);
 
+   np_vramFlush();   /* NP39: lines still to be drawn use the old tiles */
    for(i = 0; i < 8*256; i++)
    {
       data = 0;

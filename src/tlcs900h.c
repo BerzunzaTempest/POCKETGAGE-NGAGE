@@ -103,7 +103,7 @@ struct np_cpuState np_c;
 /* NP36: the real PC = gen_regsPC (PC at the last jump) + bytes read since */
 #define NP_PCR() (gen_regsPC + (unsigned int)(my_pc - np_c.pcBase))
 #define memoryCycles (np_c.memoryCycles)
-#define DMAstate (np_c.DMAstate)
+#define DMAstate (np_c.attn.f.dma)
 #define mem (np_c.mem)
 #define memL (np_c.memL)
 #define regB (np_c.regB)
@@ -113,7 +113,8 @@ struct np_cpuState np_c;
 #define memB (np_c.memB)
 #define opcode (np_c.opcode)
 #define lastbyte (np_c.lastbyte)
-#define interruptPendingLevel (np_c.interruptPendingLevel)
+#define interruptPendingLevel (np_c.attn.f.pend)
+#define tlcs_halted (np_c.attn.f.halted)
 #define cregsB (np_c.cregsB)
 #define cregsW (np_c.cregsW)
 #define cregsL (np_c.cregsL)
@@ -241,11 +242,18 @@ static NP_NOINLINE unsigned int mem_readL(unsigned int addr)
     }
 }
 
+/* NP39: lines of the picture that are noted but not drawn yet (graphics.c)
+ * are drawn before the maps or tiles they use (0x9000-0xBFFF) change */
+extern int np_linePend;
+void np_vramFlush(void);
+#define NP_VRAM(a, n) do { if (__builtin_expect((a) - 0x8FFDu < 0x3003u, 0) && np_linePend) np_vramFlush(); } while (0)
+
 static NP_NOINLINE void mem_writeB(unsigned int addr, unsigned char data)
 {
     unsigned int off = addr - 0x4000;
     if (off < 0x14000 && addr != 0x87E2)
     {
+        NP_VRAM(addr, 1);
         mainram[off] = data;
         return;
     }
@@ -312,27 +320,14 @@ static INLINE void tlcsMemWriteBaddrB(unsigned char addr, unsigned char data)
             Write_SoundChipTone(data); //Flavor SN76496Write(0, data);
          break;
       case 0xA2:	// L CH DAC Control Register
-         ngpSoundExecute();
-         if (cpuram[0xB8] == 0xAA)
-            dac_writeL(data);
+         dac_writeL(data);   /* NP41: both sides, and nothing to wait for from the Z80 */
          break;
-         /*case 0xA3:	// R CH DAC Control Register  //Flavor hack for mono only sound
-           ngpSoundExecute();
-           if (cpuram[0xB8] == 0xAA)
-           dac_writeR(data);
-           break;*/
+      case 0xA3:	// R CH DAC Control Register
+         dac_writeR(data);
+         break;
       case 0xB8:	// Z80 Reset
       case 0xB9:	// Sourd Source Reset Control Register
-         switch(data)
-         {
-            case 0x55:
-               ngpSoundStart();
-               break;
-            case 0xAA:
-               ngpSoundExecute();
-               ngpSoundOff();
-               break;
-         }
+         ngpSoundControl(addr, data);   /* NP41 */
          break;
       case 0xBA:
          ngpSoundExecute();
@@ -382,6 +377,7 @@ static NP_NOINLINE unsigned char *np_getAddress(unsigned int addr)
 
 static NP_NOINLINE void np_memWriteW(unsigned int addr, unsigned short data)
 {
+    NP_VRAM(addr & 0xFFFFFF, 2);
     if ((addr&0xFFFFFF)>0x00003fff && (addr&0xFFFFFF)<0x00018000)
         tlcsFastMemWriteW(addr, data);
     else
@@ -424,6 +420,7 @@ static INLINE void tlcsMemWriteL(unsigned int addr, unsigned int data)
 static NP_NOINLINE void np_memWriteL(unsigned int addr, unsigned int data)
 {
     unsigned int a = addr & 0xFFFFFF;
+    NP_VRAM(a, 4);
     if (a > 0x00003fff && a < 0x00018000)
         tlcsFastMemWriteL(addr, data);
     else
@@ -599,73 +596,166 @@ static INLINE unsigned int readlong(void)
  * and the Z80 only move then), so the batch loop skips the rest of the batch
  * at once, exactly as it does for HALT. Only work RAM and video registers
  * (0x4000-0x17FFF) are accepted, never the I/O area below 0x4000. */
-extern int tlcs_halted;
 int np_idleOff = 0;   /* SINSALTO.TXT turns the detection off */
-/* length of a CP that only reads memory (see above), 0 if it is not one */
-static int tlcs_cpLen(const unsigned char *p, unsigned int *addr)
+/* NP39: a loop is a wait loop when one more turn would do exactly the same,
+ * as long as memory does not change (and it cannot change before the end of
+ * the batch: timers, interrupts and lines are handled there). Seen in games:
+ *     L: CP (4001),0 / JR NZ,L / CP (4004),0 / JR NZ,L     SNK vs. Capcom
+ *     L: LD A,(6468) / OR A,A / JR Z,L                     Rockman B&F
+ *     L: LD A,(4008) / CP (4006),A / JR LT,L               Dark Arms
+ *     L: LD (40B3),0 / CP A,(40B5) / JR Z,L                Evolution
+ * tlcs_idleScan reads the code from the jump target to the backward JR and
+ * accepts it only if every instruction
+ *   - reads work RAM / video RAM, registers or constants,
+ *   - writes registers whose value does not come from the previous turn, or
+ *     writes to memory the value that is already there,
+ *   - and the flags tested are set inside the loop.
+ * Returns 0 = no; 1 = yes, always; 2 = yes, but only with the present values
+ * (it must be looked at again each time). */
+#define ZR(r, m) ((unsigned int)(m) << ((r) << 2))          /* bytes m of register r (XWA, XBC ... XSP) */
+static unsigned int idle_mask(int r, int size)              /* register field -> bytes used */
 {
-    int len, word = 0;
-    switch (p[0])
-    {
-        case 0xD0: word = 1; /* fall through */
-        case 0xC0: *addr = p[1]; len = 2; break;
-        case 0xD1: word = 1; /* fall through */
-        case 0xC1: *addr = p[1] | (p[2] << 8); len = 3; break;
-        case 0xD2: word = 1; /* fall through */
-        case 0xC2: *addr = p[1] | (p[2] << 8) | (p[3] << 16); len = 4; break;
-        default: return 0;
-    }
-    if (p[len] == 0x3F)
-        return len + (word ? 3 : 2);    /* CP (mem),#imm */
-    if (p[len] >= 0xF0)
-        return len + 1;                 /* CP r,(mem) / CP (mem),r */
-    return 0;
+    if (size == 0) return ZR(r >> 1, r & 1 ? 1 : 2);        /* W A B C D E H L */
+    return size == 1 ? ZR(r, 3) : ZR(r, 15);
 }
-
-/* NP11: the loop may hold several CP + JR pairs, as in SNK vs. Capcom:
- *     L: CP (4001),0 / JR NZ,L / CP (4004),0 / JR NZ,L
- * Everything from the jump target up to this backward JR must be such CPs
- * or short JRs, and it must start with a CP (so no flag comes from outside
- * the loop). Then each pass does exactly the same until memory changes. */
-static NP_NOINLINE void tlcs_checkIdle2(int d8);
-static NP_NOINLINE void tlcs_checkIdle(int d8)
+static unsigned int idle_regval(int r, int size)
 {
-    unsigned char ps = np_sec;
-    np_sec = 14;
-    tlcs_checkIdle2(d8);
-    np_sec = ps;
+    return size == 0 ? *cregsB[r] : size == 1 ? *cregsW[r] : *cregsL[r];
 }
-static NP_NOINLINE void tlcs_checkIdle2(int d8)
+static int tlcs_idleScan(const unsigned char *p, const unsigned char *end)
 {
-    const unsigned char *p = my_pc;             /* the jump target, start of the loop */
-    const unsigned char *end = my_pc + (-d8) - 2;   /* this JR */
-    unsigned int addr;
-    int len, first = 1;
-    while (p < end)
+    unsigned int rd = 0, wr = 0;    /* registers read before being written, registers written */
+    int fl = 0;                     /* flags set in the loop: 0 no, 1 only Z (BIT), 2 all */
+    int inner = 0, dyn = 0;
+#define IDLE_RD(m) (rd |= (m) & ~wr)
+    for (;;)
     {
-        if (*p >= 0x60 && *p <= 0x6F)
+        unsigned int b = *p, op, addr, m;
+        int size, r, dst = 0;
+        if (b >= 0x60 && b <= 0x6F)
         {
-            if (first)
-                return;
+            unsigned int cc = b & 15;
+            if (cc != 8 && !(fl == 2 || (fl == 1 && (cc == 6 || cc == 14)))) return 0;
+            if (p == end) break;
+            if (p > end) return 0;
+            inner = 1;
             p += 2;
             continue;
         }
-        len = tlcs_cpLen(p, &addr);
-        if (!len || addr < 0x4000 || addr >= 0x18000)
-            return;
-        p += len;
-        first = 0;
+        if (p >= end) return 0;
+        if (b == 0x00) { p++; continue; }
+        if (b >= 0x20 && b <= 0x27) { wr |= idle_mask(b & 7, 0); p += 2; continue; }
+        if (b >= 0x30 && b <= 0x37) { wr |= idle_mask(b & 7, 1); p += 3; continue; }
+        if (b >= 0x40 && b <= 0x47) { wr |= idle_mask(b & 7, 2); p += 5; continue; }
+        if (b < 0x80) return 0;
+        size = (b >> 4) & 3;        /* 0 byte, 1 word, 2 long, 3 destination */
+        r = b & 7;
+        if (b >= 0xC0 && (b & 8))
+        {
+            /* register operand r */
+            if (size == 3) return 0;
+            op = p[1]; m = idle_mask(r, size); p += 2;
+            if (op == 0x03) { wr |= m; p += 1 << size; }                     /* LD r,# */
+            else if (op == 0x33 && size < 2) { IDLE_RD(m); if (!fl) fl = 1; p++; }          /* BIT #,r */
+            else if ((op & 0xF8) == 0x88) { IDLE_RD(m); wr |= idle_mask(op & 7, size); }    /* LD R,r */
+            else if ((op & 0xF8) == 0x98) { IDLE_RD(idle_mask(op & 7, size)); wr |= m; }    /* LD r,R */
+            else if ((op & 0xF8) == 0xA8) wr |= m;                            /* LD r,#3 */
+            else if (op == 0xCC || op == 0xCE) { IDLE_RD(m); wr |= m; fl = 2; p += 1 << size; }  /* AND, OR r,# */
+            else if (op == 0xCF) { IDLE_RD(m); fl = 2; p += 1 << size; }      /* CP r,# */
+            else if ((op & 0xF8) == 0xD8 && size < 2) { IDLE_RD(m); fl = 2; } /* CP r,#3 */
+            else if ((op & 0xF8) == 0xC0 || (op & 0xF8) == 0xE0 || (op & 0xF8) == 0xF0)
+            {
+                /* AND, OR, CP R,r; with the same register nothing changes */
+                unsigned int m2 = idle_mask(op & 7, size);
+                IDLE_RD(m); IDLE_RD(m2); fl = 2;
+                if ((op & 0xF8) != 0xF0 && m != m2) wr |= m2;
+            }
+            else return 0;
+            continue;
+        }
+        /* memory operand */
+        if (b < 0xC0)
+        {
+            IDLE_RD(idle_mask(r, 2));
+            addr = *cregsL[r]; p++;
+            if (b & 8) addr += (signed char)*p++;
+            dyn = 1;
+        }
+        else if (r == 0) { addr = p[1]; p += 2; }
+        else if (r == 1) { addr = p[1] | (p[2] << 8); p += 3; }
+        else if (r == 2) { addr = p[1] | (p[2] << 8) | (p[3] << 16); p += 4; }
+        else return 0;
+        if (addr < 0x4000 || addr >= 0x17FFC) return 0;
+        op = *p++;
+        dst = size == 3;
+        if (!dst)
+        {
+            m = idle_mask(op & 7, size);
+            if ((op & 0xF8) == 0x20) wr |= m;                                 /* LD R,(mem) */
+            else if (op == 0x3F && size < 2) { fl = 2; p += 1 << size; }      /* CP (mem),# */
+            else if (op >= 0xF0) { IDLE_RD(m); fl = 2; }                      /* CP R,(mem) / CP (mem),R */
+            else if ((op & 0xF8) == 0xC0 || (op & 0xF8) == 0xE0) { IDLE_RD(m); wr |= m; fl = 2; }  /* AND, OR R,(mem) */
+            else return 0;
+        }
+        else
+        {
+            unsigned int v, now;
+            int n;
+            if ((op & 0xF8) == 0xC8) { if (!fl) fl = 1; continue; }           /* BIT #3,(mem) */
+            if (op == 0x00) { v = p[0]; n = 1; p++; }                         /* LD (mem),# */
+            else if (op == 0x02) { v = p[0] | (p[1] << 8); n = 2; p += 2; }
+            else if (op >= 0x40 && op <= 0x67 && !(op & 8))                   /* LD (mem),R */
+            {
+                size = (op >> 4) & 3;
+                IDLE_RD(idle_mask(op & 7, size));
+                if (wr & idle_mask(op & 7, size)) return 0;
+                v = idle_regval(op & 7, size); n = 1 << size;
+            }
+            else return 0;
+            if (addr >= 0x7000 && addr < 0xC000) return 0;                    /* sound and video: not worth the risk */
+            now = mainram[addr - 0x4000];
+            if (n > 1) now |= mainram[addr - 0x3FFF] << 8;
+            if (n > 2) now |= (mainram[addr - 0x3FFE] << 16) | ((unsigned int)mainram[addr - 0x3FFD] << 24);
+            if (now != v) return 0x100;                                       /* not now */
+            dyn = 1;
+        }
     }
-    if (p != end || first)
-        return;
-    tlcs_halted = 2;
+    if (rd & wr) return 0;
+    if (inner && wr) return 0;
+    return dyn ? 2 : 1;
+#undef IDLE_RD
 }
+/* the answers for code in the cartridge, which does not change */
+static struct { const unsigned char *pc; signed char d8; unsigned char ans; } idle_seen[64];
+static NP_NOINLINE void tlcs_checkIdle(int d8)
+{
+    const unsigned char *p = my_pc;                 /* the jump target, start of the loop */
+    unsigned int k = ((unsigned int)(uintptr_t)p ^ ((unsigned int)(uintptr_t)p >> 6)) & 63, ans;
+    if (idle_seen[k].pc == p && idle_seen[k].d8 == d8)
+    {
+        ans = idle_seen[k].ans;
+        if (ans == 0) return;
+        if (ans == 1) { tlcs_halted = 2; return; }
+    }
+    {
+        unsigned char ps = np_sec;
+        np_sec = 14;
+        ans = tlcs_idleScan(p, p + (-d8) - 2);
+        np_sec = ps;
+    }
+    if (ans && ans != 0x100) tlcs_halted = 2;
+    if ((unsigned int)(p - mainrom) < 0x400000 && ans != 0x100)
+    {
+        idle_seen[k].pc = p; idle_seen[k].d8 = (signed char)d8; idle_seen[k].ans = (unsigned char)ans;
+    }
+}
+int tlcs_idleTest(const unsigned char *p, int n) { return tlcs_idleScan(p, p + n); }   /* for the tests on the PC */
 
 static INLINE void doJumpByte(void)
 {
     signed char d8 = readbyte();
     my_pc+=d8;
-    if (d8 <= -5 && d8 >= -32 && !np_idleOff)
+    if (d8 <= -4 && d8 >= -32 && !np_idleOff)
         tlcs_checkIdle(d8);
 }
 
@@ -1318,6 +1408,7 @@ static int np_blockFast(unsigned int *dst, unsigned int *src, int word, int *clk
     else
         return 0;
     dp = mainram + (d - 0x4000);
+    if (np_linePend && d < 0xC000 && d + len > 0x9000) np_vramFlush();   /* NP39 */
     if (word)
         for (i = 0; i < len; i += 2)
         {
@@ -3712,7 +3803,6 @@ int swi(void) // SWI #3     11111xxx
 
 /* NP07: HALT tells the batch loop in tlcs_execute, which then skips the rest
  * of the batch at once instead of running HALT again and again */
-int tlcs_halted = 0;
 unsigned np_tlcsInstr = 0, np_haltStates = 0, np_haltCount = 0, np_idleStates = 0, np_idleCount = 0;
 int halt(void)
 {
@@ -7326,6 +7416,9 @@ void tlcs_init(void)
 {
     int i,j;
 
+    np_vcLeft = 3;   /* NP42 */
+    memset(idle_seen, 0, sizeof(idle_seen));   /* NP39 */
+
     // flags tables initialisation
     for (i = 0; i < 256; i++)
     {
@@ -7465,6 +7558,8 @@ void tlcs_init(void)
 void tlcs_reinit(void)
 {
     int j;
+
+    memset(idle_seen, 0, sizeof(idle_seen));   /* NP39: another game or a loaded state */
 
     // initialize pointer structure for access to all registers in byte mode
     allregsB[0x00] = (unsigned char *)&gen_regsXWA0;
@@ -7803,17 +7898,58 @@ int    timer3 = 0;
 
 // only timer mode 00, and maybe the other two 8 bit timer modes as well
 // 16bit combined timer mode not supported yet (might be easy to implement though)
+/* NP41: a timer whose transfers (micro DMA) go to the voice channel keeps the
+ * real speed: 48000 Hz / 12000 / 3000 for T1 / T4 / T16 (128, 512, 2048
+ * states). The rates above are not the real ones, and at most one tick per
+ * batch was given. Returns 1 when it did the work of this timer. */
+static int np_dacArmed(int nr)
+{
+    int ch;
+    for (ch = 0; ch < 4; ch++)
+        if (cpuram[0x7C + ch] == 0x10 + nr)
+        {
+            unsigned int d = *(unsigned int *)&ldcRegs[0x10 + ch * 4] & 0xFFFFFF;
+            return d - 0xA2u < 2u;
+        }
+    return 0;
+}
+static NP_NOINLINE int np_dacTimer(int stateChange, int nr, int mode, int *t, int check)
+{
+    static const unsigned short rate[2][4] = { { 0, 128, 512, 2048 }, { 0, 128, 2048, 32768 } };
+    int per = rate[nr & 1][mode & 3] * (check ? check : 256), n = 0;
+    np_dacDmaPer = per;
+    *t += stateChange;
+    if (*t > per * 8) *t = per;
+    while (*t >= per)
+    {
+        *t -= per;
+        n++;
+        np_dacAdd = stateChange - *t;
+        if (np_dacAdd < 1) np_dacAdd = 1;
+        tlcs_interrupt(6 + nr);
+        if (!np_dacArmed(nr)) break;    /* that was the last one */
+    }
+    np_dacAdd = 0;
+    return n;
+}
+#define NP_DMAANY (*(unsigned int *)&cpuram[0x7C])
+
 static INLINE void tlcs1Timer(int stateChange, int timerNr, int run, int mode,
                        int *t0, int *t1,
                        int check0, int check1)
 {
-    int overflow0 = 0, overflow1 = 0;
+    int overflow0 = 0, overflow1 = 0, np_dacDone = 0;
 
     if (run&1)
     {
         if (!check0)
             check0 = 256;
-        switch(mode&3)
+        if (__builtin_expect(NP_DMAANY != 0, 0) && (mode & 3) && np_dacArmed(timerNr))
+        {
+            overflow0 = np_dacTimer(stateChange, timerNr, mode, t0, check0);
+            np_dacDone = 1;
+        }
+        else switch(mode&3)
         {
             //Flavor hacking according to NeoPop
             case 0:
@@ -7840,10 +7976,10 @@ static INLINE void tlcs1Timer(int stateChange, int timerNr, int run, int mode,
             }
             else
             {
-                if (*t0 >= check0*56) //HACK - Fixes DAC
+                if (*t0 >= check0*128) /* NP41: the real rate (it was 56, for the old way of playing voices) */
                 {
                     overflow0 = 1;
-                    *t0-= check0*56;
+                    *t0-= check0*128;
                 }
             }
             break;
@@ -7864,7 +8000,7 @@ static INLINE void tlcs1Timer(int stateChange, int timerNr, int run, int mode,
             }
             break;
         }
-        if (overflow0)
+        if (overflow0 && !np_dacDone)
             tlcs_interrupt(6+timerNr);
     }
     else
@@ -7875,7 +8011,9 @@ static INLINE void tlcs1Timer(int stateChange, int timerNr, int run, int mode,
     {
         if (!check1)
             check1 = 256;
-        switch((mode>>2)&3)
+        if (__builtin_expect(NP_DMAANY != 0, 0) && (mode & 12) && np_dacArmed(timerNr + 1))
+            np_dacTimer(stateChange, timerNr + 1, mode >> 2, t1, check1);
+        else switch((mode>>2)&3)
         {
             case 0:
             *t1+= overflow0;
@@ -7980,63 +8118,40 @@ static void tlcsTI0(void)
    }
 }
 
-/* perform one cpu step (NP07: always inlined into the batch loop) */
-static INLINE __attribute__((always_inline)) int tlcs_step(void)
+/* enter the pending interrupt (its level is above the CPU's) */
+static NP_NOINLINE void tlcs_enterInterrupt(void)
 {
-    int clocks = DMAstate;
-
-    DMAstate = 0;
-    memoryCycles = 0;
-
-    // check and handle a pending interrupt (NP36: usually none is pending)
-    if (__builtin_expect(interruptPendingLevel != 0, 0) &&
-        interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12))
-    {
-        int i;
-        unsigned char ps = np_sec;
-        np_sec = 13;
-        /* push PC */
+    int i;
+    unsigned char ps = np_sec;
+    np_sec = 13;
+    /* push PC */
 	tlcsFastMemWriteL(gen_regsXSP-=4,NP_PCR());
-        /* push SR */
+    /* push SR */
 	tlcsFastMemWriteW(gen_regsXSP-=2,gen_regsSR);
-        gen_regsSR = (gen_regsSR & 0x8fff) | (interruptPendingLevel<<12);
-        gen_regsPC = mem_readL(0x00FFFF00 + pendingInterrupts[interruptPendingLevel-1][0]);
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
+    gen_regsSR = (gen_regsSR & 0x8fff) | (interruptPendingLevel<<12);
+    gen_regsPC = mem_readL(0x00FFFF00 + pendingInterrupts[interruptPendingLevel-1][0]);
+    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
 
-        /* remove interrupt vector from interrupt queue */
-        for(i=1; i<INT_QUEUE_MAX; i++)
-        {
-            pendingInterrupts[interruptPendingLevel-1][i-1] =
-                pendingInterrupts[interruptPendingLevel-1][i];
-        }
-
-        pendingInterrupts[interruptPendingLevel-1][INT_QUEUE_MAX-1] = 0;
-        // calculate new interruptPendingLevel
-        interruptPendingLevel = 0;
-
-        for(i=6; i>=0; i--)
-        {
-            if (pendingInterrupts[i][0] != 0)
-            {
-                interruptPendingLevel = i+1;
-                break;
-            }
-        }
-        clocks+= 18;
-        np_sec = ps;
+    /* remove interrupt vector from interrupt queue */
+    for(i=1; i<INT_QUEUE_MAX; i++)
+    {
+        pendingInterrupts[interruptPendingLevel-1][i-1] =
+            pendingInterrupts[interruptPendingLevel-1][i];
     }
 
+    pendingInterrupts[interruptPendingLevel-1][INT_QUEUE_MAX-1] = 0;
+    // calculate new interruptPendingLevel
+    interruptPendingLevel = 0;
 
-    opcode = readbyte();
-
-    clocks+= instr_table[opcode]();
-
-    clocks+= memoryCycles;
-
-    // Timer processing
-    //tlcsTimers(clocks); //Flavor:  should it be (tlcsClockMulti*clocks)???
-
-    return /*tlcsClockMulti * */ clocks;
+    for(i=6; i>=0; i--)
+    {
+        if (pendingInterrupts[i][0] != 0)
+        {
+            interruptPendingLevel = i+1;
+            break;
+        }
+    }
+    np_sec = ps;
 }
 
 
@@ -8062,13 +8177,35 @@ void tlcs_execute(int cycles, int skipRender)
              * can happen until the timers and the line counter run after the
              * batch, so the rest of the batch is skipped at once. */
             int lim = 515>>(tlcsClockMulti-1);
-            unsigned n = 0;
-            elapsed = 0;
-            do
+            unsigned n = 0, a = np_c.attn.all;
+            int base = 0;
+            /* NP37: memoryCycles adds up over the batch instead of being
+             * cleared and added for each instruction, and one word tells
+             * whether there is anything special to do */
+            memoryCycles = 0;
+            for (;;)
             {
-                elapsed += tlcs_step();
+                if (__builtin_expect(a != 0, 0))
+                {
+                    base += DMAstate;
+                    DMAstate = 0;
+                    if (interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12))
+                    {
+                        tlcs_enterInterrupt();
+                        base += 18;
+                    }
+                }
+                {
+                    const unsigned char *p = my_pc;
+                    unsigned int op = *p;
+                    my_pc = (unsigned char *)p + 1;
+                    opcode = op;
+                    base += instr_table[op]();
+                }
                 n++;
-                if (tlcs_halted)
+                a = np_c.attn.all;
+                elapsed = base + memoryCycles;
+                if (__builtin_expect((a & 0xff00) != 0, 0))
                 {
                     /* 1 = HALT, 2 = wait loop (NP08) */
                     if (!(interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12)) && elapsed < lim)
@@ -8080,7 +8217,8 @@ void tlcs_execute(int cycles, int skipRender)
                     tlcs_halted = 0;
                     break;
                 }
-            } while (elapsed < lim);
+                if (elapsed >= lim) break;
+            }
             np_tlcsInstr += n;
             /* NP36: keep gen_regsPC exact between batches (profiler, saves) */
             gen_regsPC = NP_PCR();
@@ -8136,4 +8274,42 @@ void tlcs_execute(int cycles, int skipRender)
     ngOverflow = hCounter + cycles;
 
     /* MHE used to sound update here!?!? */
+}
+
+/* NP42: test only. What the program does with the voice channel: who switches
+ * it, and from where a voice is played. np_main writes it in the log. */
+struct np_sndEv np_sndEv[NP_SNDEVS];
+unsigned np_sndEvN = 0, np_sndEvLost = 0;
+unsigned int np_vcCode[8];              /* 0: place of the write; then the calls that led to it */
+int np_vcN = 0, np_vcLeft = 3;
+void np_sndTrace(int what, unsigned int data)
+{
+    if (np_sndEvN < NP_SNDEVS)
+    {
+        np_sndEv[np_sndEvN].what = (unsigned char)what;
+        np_sndEv[np_sndEvN].data = (unsigned char)data;
+        np_sndEv[np_sndEvN++].pc = NP_PCR() & 0xFFFFFF;
+    }
+    else np_sndEvLost++;
+}
+void np_voiceStart(void)
+{
+    unsigned int sp = gen_regsXSP & 0xFFFFFF;
+    int i;
+    np_sndTrace(1, 0);
+    if (np_vcLeft <= 0 || np_vcN) return;
+    np_vcLeft--;
+    np_vcCode[np_vcN++] = NP_PCR() & 0xFFFFFF;
+    for (i = 0; i < 96 && np_vcN < 8; i += 2)
+    {
+        unsigned int v, r;
+        const unsigned char *c;
+        if (sp + i < 0x4000 || sp + i > 0x6FFC) break;
+        v = mem_readL(sp + i);
+        if (v < 0x200010 || v > 0x9FFFFF || (v > 0x3FFFFF && v < 0x800010)) continue;
+        c = get_address(v - 4);
+        if (!c) continue;
+        r = c[0] == 0x1D || c[1] == 0x1C || c[1] == 0x1E || (c[2] & 0xF8) == 0xE8 || (c[3] & 0xF8) == 0xE8;
+        if (r) np_vcCode[np_vcN++] = v;
+    }
 }

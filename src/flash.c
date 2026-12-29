@@ -68,6 +68,34 @@ struct blockStruct
 #define MAX_BLOCKS 35 /* a 16m chip has 35 blocks (SA0-SA34) */
 unsigned char blocksDirty[2][MAX_BLOCKS];  /* max of 2 chips */
 unsigned char needToWriteFile = 0;
+/* NP38: games send this "reset" to the cartridge many times in a row (a
+ * first start of SNK vs. Capcom did it hundreds of times) and the whole save
+ * file was written to the card each time, changed or not. Now it is only
+ * noted here; flashSaveTick, called once per frame, writes the file when
+ * nothing was written to the cartridge for half a second. */
+int np_saveWant = 0;
+unsigned np_flashWrites = 0;   /* bytes programmed or erased so far */
+void writeSaveGameFile(void);
+int flashSaveTick(void)
+{
+   static unsigned last = 0;
+   static int quiet = 0;
+   np_saveWant = 0;
+   if (!needToWriteFile) { quiet = 0; return 0; }   /* also when the game sends no reset at all */
+   if (np_flashWrites != last) { last = np_flashWrites; quiet = 0; return 0; }
+   if (++quiet < 30) return 0;
+   quiet = 0;
+   writeSaveGameFile();
+   return 1;
+}
+/* now, if anything is pending (leaving, menu, background) */
+int flashSaveNow(void)
+{
+   np_saveWant = 0;
+   if (!needToWriteFile) return 0;
+   writeSaveGameFile();
+   return 1;
+}
 char ngfFilename[2048 + 256] = {0};
 
 #define FLASH_WRITE 0
@@ -468,6 +496,7 @@ void flashWriteByte(unsigned int addr, unsigned char data, unsigned char operati
    if(blockNumFromAddr(addr) == 0)  /* hack because DWARP writes to bank 0 */
       return;
 
+   np_flashWrites++;
    /* set a dirty flag for the block that we are writing to */
    if(addr < 0x200000)
    {
@@ -524,7 +553,7 @@ void flashChipWrite(unsigned int addr, unsigned char data)
          else if(data == 0xF0)
          {
             currentWriteCycle=1; /* this is a reset command */
-            writeSaveGameFile();
+            np_saveWant = 1;
          }
          else
             currentWriteCycle=1;
@@ -545,7 +574,7 @@ void flashChipWrite(unsigned int addr, unsigned char data)
          else if((addr & 0xFFFF) == 0x5555 && data == 0xF0)
          {
             currentWriteCycle=1;
-            writeSaveGameFile();
+            np_saveWant = 1;
          }
          else if((addr & 0xFFFF) == 0x5555 && data == 0x90)
          {
@@ -644,7 +673,7 @@ void flashChipWrite(unsigned int addr, unsigned char data)
 /* this should be called when a ROM is unloaded */
 void flashShutdown(void)
 {
-   writeSaveGameFile();
+   flashSaveNow();
 }
 
 /* this should be called when a ROM is loaded */
