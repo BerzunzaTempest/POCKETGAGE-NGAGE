@@ -1271,6 +1271,13 @@ static __attribute__((noinline)) void np_noteLine(int y)
  * at that moment. Mode 1 hides changes the game makes to sprites and tiles
  * while the picture is being drawn; it loses mid-picture scroll effects. */
 int np_frameMode = 1;
+/* NP48: pictures that are the same as the last one are neither drawn nor sent
+ * to the screen again: many games move things only every other frame.
+ * np_vdpChanged: something was written since the last drawn picture was begun
+ * (tlcs900h.c). One in 30 is drawn anyway, just in case. */
+int np_vdpChanged = 1, np_samePic = 0;
+unsigned np_sameN = 0;
+static int np_picWhole = 0, np_picDirty = 1, np_sameRun = 0;
 
 void myGraphicsBlitLine(unsigned char render)  /* NOTA */
 {
@@ -1278,6 +1285,11 @@ void myGraphicsBlitLine(unsigned char render)  /* NOTA */
 	np_sec = 3;
     if (*scanlineY < 152)
     {
+        if (*scanlineY == 0)
+        {
+            np_picWhole = render;
+            if (render) { np_picDirty |= np_vdpChanged; np_vdpChanged = 0; }
+        }
         if (render && !np_frameMode)
         {
             if (np_fastDraw) np_noteLine(*scanlineY);
@@ -1294,7 +1306,23 @@ void myGraphicsBlitLine(unsigned char render)  /* NOTA */
                 lastFast = fast; np_palForce = 1;
                 for (p = 0; p < 48; p++) np_pairOk[p] = 0;
             }
-            if (render && fast && !np_frameMode)
+            np_samePic = 0;
+            if (render)
+            {
+                if (np_picWhole && !np_picDirty && !np_vdpChanged && !np_palForce && np_sameRun < 30)
+                {
+                    np_samePic = 1; np_sameRun++; np_sameN++;
+                    np_linePend = 0;
+                }
+                else
+                {
+                    np_sameRun = 0;
+                    /* begun half way through (after a frame that was not drawn): the next one is needed */
+                    np_picDirty = !np_picWhole;
+                }
+            }
+            if (np_samePic) ;
+            else if (render && fast && !np_frameMode)
                 np_lineFlush();
             else if (render && fast)
                 np_drawFrame();

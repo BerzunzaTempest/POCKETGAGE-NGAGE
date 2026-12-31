@@ -51,13 +51,16 @@ add_executable(PocketGage
   src/np_main.c src/np_sys.cpp src/main.c src/flash.c src/graphics.c src/ngpBios.c
   src/race-memory.c src/sound.c src/neopopsound.c src/neopop_blip.c src/state.c
   src/tlcs900h.c src/DrZ80_support.c src/np_drz80.c src/Blip_Buffer.c
-  src/np_tile_asm.c src/np_ngageaudio.cpp)
+  src/np_tile_asm.c src/np_scale.c src/np_ngageaudio.cpp)
 set_property(TARGET PocketGage PROPERTY C_STANDARD 99)
 target_compile_definitions(PocketGage PRIVATE NP_NGAGE=1 DRZ80=1 _MAX_PATH=256)
 target_compile_options(PocketGage PRIVATE
   $<$<COMPILE_LANGUAGE:C>:-std=gnu99> $<$<COMPILE_LANGUAGE:C>:-O2> $<$<COMPILE_LANGUAGE:C>:-fno-strict-aliasing>
   $<$<COMPILE_LANGUAGE:C>:-fomit-frame-pointer> $<$<COMPILE_LANGUAGE:C>:-fno-reorder-functions>
   $<$<COMPILE_LANGUAGE:C>:-Wp,-march=armv4> $<$<COMPILE_LANGUAGE:C>:-mtune=arm920t> $<$<COMPILE_LANGUAGE:C>:-fno-common> $<$<COMPILE_LANGUAGE:C>:-fsection-anchors>)
+# The CPU core keeps some variables in registers and its busiest functions together, in the order of
+# the file (np_main.c with NP_DIAG=1 checks that order when it starts).
+set_source_files_properties(src/tlcs900h.c PROPERTIES COMPILE_FLAGS "-fno-section-anchors -fno-toplevel-reorder")
 target_include_directories(PocketGage BEFORE PRIVATE "${SDL_TREE}/include" "${SDL_BUILD}/include")
 target_include_directories(PocketGage PRIVATE src)
 

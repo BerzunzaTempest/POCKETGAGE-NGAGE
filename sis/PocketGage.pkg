@@ -1,7 +1,7 @@
-; PocketGage - Neo Geo Pocket emulator for the Nokia N-Gage, version 1.55
-; makesis PocketGage.pkg PocketGage_NGage_v1.55.sis  (copy PocketGage.exe next to this file first)
+; PocketGage - Neo Geo Pocket emulator for the Nokia N-Gage, version 1.56
+; makesis PocketGage.pkg PocketGage_NGage_v1.56.sis  (copy PocketGage.exe next to this file first)
 &EN
-#{"PocketGage"},(-517683712),1,55,0
+#{"PocketGage"},(-517683712),1,56,0
 (0x101F6F88),0,0,0,{"Series60ProductID"}
 "CREDITS.TXT"-"",FT,TC
 "PocketGage.exe"-"E:\System\Apps\PocketGage\PocketGage.exe"

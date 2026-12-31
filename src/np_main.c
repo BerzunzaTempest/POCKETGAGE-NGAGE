@@ -27,7 +27,7 @@
 #include "np_libretro.h"
 #include "state.h"
 
-#define NP_TAG      "v1.55"
+#define NP_TAG      "v1.56"
 /* NP29: NP16-NP27 closed at random places; NP28 ran well once the menu and
  * report functions stopped being merged ("inlined") by GCC 4.6 into the
  * huge NP_Run. They are now kept as separate functions on purpose. */
@@ -35,7 +35,7 @@
 #define NP_DIR      "E:\\NGPC\\"
 static char NP_LOGFILE[40] = NP_DIR "POCKETGAGE.LOG";
 #define NP_NAME     "PocketGage"    /* NP31: the emulator's name (NP32: one word) */
-#define NP_VERSION  "1.55"
+#define NP_VERSION  "1.56"
 /* 1.54: 1 = test build: speed reports, sampling thread, voice trace, processor
  * notes and the pencil + 5 / 7 / 8 / 9 tools; 0 = release */
 #ifndef NP_DIAG
@@ -394,22 +394,33 @@ static int np_osdKind = 0;          /* 0 volume, 1 brightness, 2 text (NP09) */
 static char np_osdText[48];
 static int np_fpsShow = 1, np_fpsDirty = 1;              /* NP12: fps counter */
 static unsigned np_fpsShownVal = 0, np_fpsEmuVal = 0;
+static void NP_SetSize(int n);
 static void NP_ShowOsd(int kind) { np_osdKind = kind; np_osdUntil = NP_Ms() + 1500; }
 static void NP_ShowText(const char *t)
 {
 	SDL_strlcpy(np_osdText, t, sizeof(np_osdText));
 	np_osdKind = 2; np_osdUntil = NP_Ms() + 2000;
 }
-static void NP_DrawOsd(unsigned short *lcd)
+/* NP46: size of the picture: 0 = 160x152 (the real one), 1 = 176x167 (as wide
+ * as the screen, right shape), 2 = 176x208 (whole screen; 1.56: the default).
+ * TAMANO.TXT keeps it. In 1 and 2 the counter and the bars go over the picture. */
+void np_scale(unsigned short *lcd, const unsigned short *src, int lines, const unsigned short *ov, int ox, int oy, int ow, int oh, int force);
+extern unsigned np_linesSent, np_linesAll;
+static int np_size = 0;
+static const char *const np_sizeName[3] = { "original 160x152", "ancha 176x167", "llena 176x208" };
+/* y0: its first line, 182 on the screen. (NP46 passed "np_ov - 182 lines"
+ * here: an address outside any object, which the N-Gage's program format
+ * moves together with the wrong section: it wrote over other memory) */
+static void NP_DrawOsd(unsigned short *lcd, int y0)
 {
-	const int y0 = 182, h = 22;
+	const int h = 22;
 	int i, n, val, segW;
 	unsigned short on = np_osdKind ? 0x0FD3 : 0x03F6;
 	if (!np_osdUntil) return;
 	if ((int)(NP_Ms() - np_osdUntil) > 0)
 	{
 		np_osdUntil = 0;
-		NP_Border(lcd, 0, 180, 176, 28);   /* back to the border (NP31: or the skin) */
+		if (!np_size) NP_Border(lcd, 0, 180, 176, 28);   /* back to the border (NP31: or the skin) */
 		return;
 	}
 	NP_Rect(lcd, 4, y0, 168, h, 0x0000);
@@ -767,9 +778,9 @@ static NP_NOINL void NP_PumpEvents(void)
 					else if (k == SDLK_9) np_benchReq = 1;      /* NP37 */
 					else if (k == SDLK_8)
 					{
-						np_drawMode = (np_drawMode + 1) % 3;
-						NP_ShowText(np_drawMode == 0 ? "Dibujo: como 1.53" : np_drawMode == 1 ? "Dibujo: nuevo con copia" : "Dibujo: nuevo directo");
-						NPL("DIBUJO: %s", np_drawName[np_drawMode]);
+						/* NP46: the next size (before: the way of drawing) */
+						NP_SetSize((np_size + 1) % 3);
+						NP_ShowText(np_size == 0 ? "Original 160x152" : np_size == 1 ? "Ancha 176x167" : "Llena 176x208");
 					}
 					else
 					{
@@ -913,15 +924,41 @@ static NP_NOINL void NP_PcReport(void)
 	for (i = 0; i < 4 && topN[i] && len < sizeof(line) - 40; i++)
 		len += (size_t)SDL_snprintf(line + len, sizeof(line) - len, "%06X %u%%  ", topPc[i], topN[i] * 100 / n);
 	NPL("  pc mas usados (%u muestras): %s", n, line);
-	/* NP38: a place that takes this much is probably a wait loop that is not
-	 * recognised yet: its bytes tell */
-	if (topN[0] * 100 / n >= 35 && n >= 40)
+	/* NP44: the busiest places of the game's code, 64 bytes each: a wait loop
+	 * of several instructions shares its time between them. Each one is
+	 * written once, with the code around it (the bar marks its start). */
 	{
-		unsigned char *p = get_address(topPc[0] - 24);
-		char hex[110];
-		len = 0; hex[0] = 0;
-		if (p) for (i = 0; i < 48; i++) len += (size_t)SDL_snprintf(hex + len, sizeof(hex) - len, "%02X%s", p[i], i == 23 ? "|" : "");
-		NPL("  ZONA %06X: %s", topPc[0], hex);
+		static unsigned seen[24], nSeen = 0;
+		unsigned from[3], cnt[3], z, k;
+		for (z = 0; z < 3; z++)
+		{
+			unsigned best = 0, at = 0;
+			for (i = 0, j = 0; i < n; i++)
+			{
+				if (i && v[i] == v[i - 1]) continue;
+				if (j < i) j = i;
+				while (j < n && v[j] - v[i] < 64) j++;
+				for (k = 0; k < z; k++) if (v[i] < from[k] + 64 && v[i] + 64 > from[k]) break;
+				if (k == z && j - i > best) { best = j - i; at = v[i]; }
+			}
+			from[z] = at; cnt[z] = best;
+			if (!best || best * 100 / n < 10) break;
+			NPL("  LUGAR %06X: %u%% del tiempo", at, best * 100 / n);
+			for (k = 0; k < nSeen; k++) if (seen[k] == at || (at > seen[k] && at - seen[k] < 32) || (seen[k] > at && seen[k] - at < 32)) break;
+			if (k < nSeen || nSeen >= 24) continue;
+			seen[nSeen++] = at;
+			{
+				unsigned char *p = get_address(at - 32);
+				char hex[140];
+				int part;
+				if (p) for (part = 0; part < 2; part++)
+				{
+					len = 0;
+					for (k = 0; k < 64; k++) len += (size_t)SDL_snprintf(hex + len, sizeof(hex) - len, "%s%02X", part == 0 && k == 32 ? "|" : "", p[part * 64 + k]);
+					NPL("  CODIGO %06X: %s", at - 32 + (unsigned)part * 64, hex);
+				}
+			}
+		}
 	}
 }
 /* NP12: the same for the Z80 (sound CPU): its addresses are 0x0000-0x0FFF,
@@ -1032,6 +1069,46 @@ static void NP_DrawFps(unsigned short *lcd)
 	else NP_TextC(lcd, 8, t, &mgf_body, NP_SCR_DIM);
 }
 static int np_inForeground = 1;
+extern int np_samePic, np_vdpChanged;
+extern unsigned np_sameN;
+/* NP46: the bigger picture, with the counter or the volume bar in it */
+static unsigned short np_ov[176 * 24];
+static NP_NOINL void NP_PaintBig(unsigned short *lcd, const unsigned short *src)
+{
+	static int fw = 0;
+	int ox = 0, oy = 0, ow = 0, oh = 0;
+	const int top = np_size == 1 ? 20 : 0, force = np_fpsDirty || np_osdUntil;   /* the box changes, or the screen was drawn again */
+	if (np_osdUntil)
+	{
+		NP_DrawOsd(np_ov, 0);
+		if (np_osdUntil) { ox = 4; ow = 168; oh = 22; oy = np_size == 1 ? 162 : 180; }
+		np_fpsDirty = 1;
+	}
+	if (!oh && np_fpsShow)
+	{
+		if (np_fpsDirty)
+		{
+			char t[24];
+			np_fpsDirty = 0;
+			SDL_snprintf(t, sizeof(t), "%u/%u", np_fpsShownVal, np_fpsEmuVal);
+			fw = NP_TextW(&mgf_body, t) + 6;
+			NP_Rect(np_ov, 0, 0, 2 + fw, 16, 0x0000);
+			NP_Text(np_ov, 5, 1, t, &mgf_body, 0x0EEE);
+		}
+		ox = 2; ow = fw; oy = top + 2; oh = 16;
+	}
+	if (!np_osdUntil) np_fpsDirty = 0;      /* NP49: with the counter off it stayed set, and everything was sent every time */
+	np_scale(lcd, src, np_size == 1 ? 167 : 208, np_ov, ox, oy, ow, oh, force);
+}
+static void NP_SetSize(int n)
+{
+	unsigned short *lcd = MG_ScreenBase();
+	np_size = n;
+	NP_SaveSetting("TAMANO.TXT", np_size);
+	NPL("TAMANO: %s", np_sizeName[np_size]);
+	if (lcd) NP_Border(lcd, 0, 0, 176, 208);
+	np_fpsDirty = 1;
+}
 /* called by RACE at the start of vblank (line 151) */
 void graphics_paint(unsigned char render)
 {
@@ -1043,6 +1120,8 @@ void graphics_paint(unsigned char render)
 	np_sec = 6;
 	lcd = MG_ScreenBase();
 	if (!lcd || !screen) return;
+	/* NP48: the screen already shows this very picture */
+	if (np_samePic && !np_fpsDirty && !np_osdUntil && !np_burstLeft) { np_shown++; return; }
 	t0 = NP_Ms();
 	src = (const unsigned short *)screen->pixels;
 	if (np_burstLeft)
@@ -1055,11 +1134,15 @@ void graphics_paint(unsigned char render)
 			NP_ShowText("8 fotos guardadas");
 		}
 	}
-	if (!np_frameDst || !np_frameMode || !np_fastDraw)   /* NP37: otherwise it was drawn there */
+	if (np_size) NP_PaintBig(lcd, src);
+	else if (!np_frameDst || !np_frameMode || !np_fastDraw)   /* NP37: otherwise it was drawn there */
 		for (y = 0; y < 152; y++)
 			memcpy(lcd + (NP_SCR_Y + y) * 176 + NP_SCR_X, src + y * 160, 160 * 2);
-	if (np_fpsDirty) NP_DrawFps(lcd);
-	NP_DrawOsd(lcd);
+	if (!np_size)
+	{
+		if (np_fpsDirty) NP_DrawFps(lcd);
+		NP_DrawOsd(lcd, 182);
+	}
 	MG_ScreenUpdate();
 	np_shown++;
 	np_tPresent += NP_Ms() - t0;
@@ -1071,7 +1154,7 @@ static void NP_SetDraw(int mode)
 	unsigned short *lcd = MG_ScreenBase();
 	np_fastDraw = mode != 0;
 	np_framePitch = 176;
-	np_frameDst = mode == 2 && np_frameMode && lcd && np_inForeground && !np_burstLeft ? lcd + NP_SCR_Y * 176 + NP_SCR_X : 0;
+	np_frameDst = mode == 2 && !np_size && np_frameMode && lcd && np_inForeground && !np_burstLeft ? lcd + NP_SCR_Y * 176 + NP_SCR_X : 0;
 }
 
 /* NP37: pencil + 9: the same 300 frames, from this very moment of the game,
@@ -1316,6 +1399,16 @@ static void NP_Run(void)
 			if (g) { fclose(g); np_blockOld = 1; }
 			NPD("COPIAS LDIR: %s", np_blockOld ? "forma vieja (existe BLOQUES_VIEJO.TXT)" : "rapidas (NP35)");
 		}
+		np_size = NP_LoadSetting("TAMANO.TXT", 2, 0, 2);        /* 1.56: the whole screen */
+		NPL("TAMANO: %s", np_sizeName[np_size]);
+#if NP_DIAG
+		{
+			/* NP50: the busiest functions of the CPU core must be together and in this order */
+			extern int ldRIL(void), decodeD8(void), ldRrW(void), decodeB8(void), mirrr(void);
+			unsigned a = (unsigned)ldRIL, b = (unsigned)decodeD8, c = (unsigned)ldRrW, d = (unsigned)decodeB8, e = (unsigned)mirrr;
+			NPL("CPU: orden %s (%06X %06X %06X %06X, fuera %06X)", b - a < 0x1000 && c - a < 0x4000 && d - a < 0x6000 && e < a ? "bien" : "MAL", a, b, c, d, e);
+		}
+#endif
 		np_frameMode = NP_LoadSetting("IMAGEN.TXT", 0, 0, 1);   /* 1.54: line by line is exact and now fast */
 		np_fpsShow = NP_LoadSetting("FPS.TXT", 1, 0, 1);
 		np_z80Double = NP_LoadSetting("Z80.TXT", 0, 0, 1);
@@ -1414,9 +1507,13 @@ static void NP_Run(void)
 		next += 16; nextFrac += 2;
 		if (nextFrac >= 3) { next++; nextFrac -= 3; }
 		now = NP_Ms();
-		if ((int)(next - now) > 1)
+		/* NP48: the phone's clock moves in steps of 15.6 ms and a sleep ends
+		 * with one of them: asking for 3 ms could cost 15, and a heavy scene
+		 * then ran late and lost pictures. Now the game may be up to a frame
+		 * ahead, and it only sleeps when it is more than that. */
+		if ((int)(next - now) > 16)
 		{
-			unsigned ask = next - now;
+			unsigned ask = next - now - 15;
 			np_sec = 7;
 			SDL_Delay(ask);
 			np_sec = 0;
@@ -1452,6 +1549,10 @@ static void NP_Run(void)
 				rCoreDraw, rDraw, rDraw ? rCoreDraw / rDraw : 0, rCoreSkip, rSkip, rSkip ? rCoreSkip / rSkip : 0);
 			NPL("  pantalla %u ms, sonido %u ms, teclas %u ms, fondo %u ms, esperas %u veces (pedidas %u ms, reales %u ms), resto %d ms",
 				rPresent, rSnd, rPump, rBg, rDelays, rDelayAsk, rDelayGot, (int)el - (int)known);
+			{ static unsigned r0 = 0; NPL("  imagenes iguales a la anterior: %u de %u mostradas", np_sameN - r0, np_shown - rShown); r0 = np_sameN; }
+			if (np_size) NPL("  lineas enviadas a la pantalla: %u%%", np_linesAll ? np_linesSent / (np_linesAll / 100 + 1) : 0);
+			np_linesSent = np_linesAll = 0;
+			NPL("  tamano: %s, %u.%02u ms por imagen mostrada", np_sizeName[np_size], np_shown > rShown ? rPresent / (np_shown - rShown) : 0, np_shown > rShown ? rPresent * 100 / (np_shown - rShown) % 100 : 0);
 			NPL("  sonido: %u cortes, colchon %d, rellenos %u", np_sndCuts, np_sndTarget, np_fillCount);
 			NP_ProfReport();
 			NP_PcReport();

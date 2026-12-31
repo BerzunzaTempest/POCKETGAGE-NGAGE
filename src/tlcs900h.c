@@ -29,6 +29,21 @@
 //////////////////////////////////////////////////////////////////////
 
 
+/* NP50: in this file two processor registers are kept for good: r10 points to
+ * the emulated CPU (np_c) and r9 is the place of the next instruction byte.
+ * Before, each of the thousand small functions read the address of np_c from
+ * memory and read and stored my_pc again and again. The compiler does not save
+ * these two registers here, so the functions called from other files do it
+ * (NP_REGS_IN, NP_REGS_OUT); the other files leave them as they were. */
+#if defined(__arm__) && !defined(NP_NOREGS)
+#define NP_REGS 1
+struct np_cpuState;
+register struct np_cpuState *np_cp __asm__("r10");
+register unsigned char *np_rpc __asm__("r9");
+register unsigned int np_rlb __asm__("r7");
+register unsigned int np_rop __asm__("r8");
+#endif
+
 #include <stdlib.h>
 #include <time.h>
 #include <retro_inline.h>
@@ -99,7 +114,20 @@ unsigned char SZtable[256];            // zero and sign flags table for faster s
 // PC,   SR,   XSSP, XNSP     20,21,22,23 XSSP = System Stack Pointer, XSP = current stack pointer
 /* NP36: all of them live in np_c (tlcs900h.h) */
 struct np_cpuState np_c;
+#ifdef NP_REGS
+static __attribute__((noinline)) struct np_cpuState *np_cReal(void) { return &np_c; }
+static __attribute__((noinline)) unsigned char *np_pcLoad(void) { return np_c.my_pc; }
+static __attribute__((noinline)) void np_pcStore(unsigned char *p) { np_c.my_pc = p; }
+#define np_c (*np_cp)
+#define my_pc np_rpc
+/* pc: 1 = the function runs or moves the program */
+#define NP_REGS_IN(pc) struct np_cpuState *np_s10 = np_cp; unsigned char *np_s9 = np_rpc; unsigned int np_s7 = np_rlb; unsigned int np_s8 = np_rop; np_cp = np_cReal(); if (pc) np_rpc = np_pcLoad()
+#define NP_REGS_OUT(pc) do { if (pc) np_pcStore(np_rpc); np_cp = np_s10; np_rpc = np_s9; np_rlb = np_s7; np_rop = np_s8; } while (0)
+#else
 #define my_pc (np_c.my_pc)
+#define NP_REGS_IN(pc)
+#define NP_REGS_OUT(pc)
+#endif
 /* NP36: the real PC = gen_regsPC (PC at the last jump) + bytes read since */
 #define NP_PCR() (gen_regsPC + (unsigned int)(my_pc - np_c.pcBase))
 #define memoryCycles (np_c.memoryCycles)
@@ -111,8 +139,16 @@ struct np_cpuState np_c;
 #define regL (np_c.regL)
 #define memW (np_c.memW)
 #define memB (np_c.memB)
+#ifdef NP_REGS
+#define opcode np_rop
+#else
 #define opcode (np_c.opcode)
+#endif
+#ifdef NP_REGS
+#define lastbyte np_rlb
+#else
 #define lastbyte (np_c.lastbyte)
+#endif
 #define interruptPendingLevel (np_c.attn.f.pend)
 #define tlcs_halted (np_c.attn.f.halted)
 #define cregsB (np_c.cregsB)
@@ -174,96 +210,37 @@ unsigned int *allregsL[256];
 extern volatile unsigned char np_sec;
 unsigned np_blockElems = 0;   /* elements moved by LDIR/LDDR, for the log */
 
-static NP_NOINLINE unsigned char mem_readB(unsigned int addr)
-{
-    if (currentCommand != COMMAND_INFO_READ)
-    {
-        unsigned int off = addr - 0x4000;
-        if (off < 0x14000 && (off - 0x2D00) >= 0x300)   /* not 0x6D00-0x6FFF (Koyote) */
-            return mainram[off];
-        off = addr - 0x200000;
-        if (off < 0x200000)
-        {
-            if (off) memoryCycles++;
-            return mainrom[off];
-        }
-    }
-    if (addr > 0x200000)
-        memoryCycles++;
-    {
-        unsigned char ps = np_sec, v;
-        np_sec = 11;
-        v = tlcsMemReadB(addr);
-        np_sec = ps;
-        return v;
-    }
-}
+static NP_NOINLINE unsigned char mem_readB(unsigned int addr);
 
-static NP_NOINLINE unsigned short mem_readW(unsigned int addr)
-{
-    if (currentCommand != COMMAND_INFO_READ)
-    {
-        unsigned int off = addr - 0x4000;
-        if (off < 0x13FFF && (off - 0x2CFF) >= 0x301)
-            return mainram[off] | (mainram[off + 1] << 8);
-        off = addr - 0x200000;
-        if (off < 0x1FFFFF)
-        {
-            if (off) memoryCycles+=2;
-            return mainrom[off] | (mainrom[off + 1] << 8);
-        }
-    }
-    if (addr > 0x200000)
-        memoryCycles+=2;
-    {
-        unsigned char ps = np_sec;
-        unsigned short v;
-        np_sec = 11;
-        v = tlcsMemReadW(addr);
-        np_sec = ps;
-        return v;
-    }
-}
+static NP_NOINLINE unsigned short mem_readW(unsigned int addr);
 
-static NP_NOINLINE unsigned int mem_readL(unsigned int addr)
-{
-    unsigned int off = addr - 0x4000;
-    if (off < 0x13FFD && (off - 0x2DA2) >= 0x1E4)       /* not 0x6DA2-0x6F85 */
-        return mainram[off] | (mainram[off + 1] << 8) | (mainram[off + 2] << 16) | ((unsigned int)mainram[off + 3] << 24);
-    if (addr > 0x200000)
-        memoryCycles+=4;
-    {
-        unsigned char ps = np_sec;
-        unsigned int v;
-        np_sec = 11;
-        v = tlcsMemReadL(addr);
-        np_sec = ps;
-        return v;
-    }
-}
+static NP_NOINLINE unsigned int mem_readL(unsigned int addr);
 
 /* NP39: lines of the picture that are noted but not drawn yet (graphics.c)
  * are drawn before the maps or tiles they use (0x9000-0xBFFF) change */
 extern int np_linePend;
 void np_vramFlush(void);
-#define NP_VRAM(a, n) do { if (__builtin_expect((a) - 0x8FFDu < 0x3003u, 0) && np_linePend) np_vramFlush(); } while (0)
-
-static NP_NOINLINE void mem_writeB(unsigned int addr, unsigned char data)
+/* NP48: everything the picture is made of (registers, colours, sprites, maps
+ * and tiles) is in 0x8000-0xBFFF, and the game writes there only through the
+ * functions below. A write of the value that is already there changes nothing:
+ * it is left out, and does not make the lines be drawn before their time.
+ * np_vdpChanged tells that something did change; when nothing has since the
+ * last picture was begun, the next one is the same (graphics.c). */
+extern int np_vdpChanged;
+#define NP_ISVDP(a) __builtin_expect((a) - 0x7FFDu < 0x4003u, 0)
+static NP_NOINLINE void np_vdpWrite(unsigned int addr, unsigned int data, int n)
 {
-    unsigned int off = addr - 0x4000;
-    if (off < 0x14000 && addr != 0x87E2)
-    {
-        NP_VRAM(addr, 1);
-        mainram[off] = data;
-        return;
-    }
-    {
-        unsigned char ps = np_sec;
-        np_sec = 11;
-        tlcsMemWriteB(addr, data);
-        np_sec = ps;
-    }
+    unsigned char *p = &mainram[ROM_INDEX(addr - 0x4000)];
+    int i;
+    unsigned int v = data;
+    for (i = 0; i < n; i++, v >>= 8) if (p[i] != (unsigned char)v) break;
+    if (i == n) return;
+    np_vdpChanged = 1;
+    if (np_linePend && addr + n > 0x9000 && addr < 0xC000) np_vramFlush();
+    for (i = 0; i < n; i++, data >>= 8) p[i] = (unsigned char)data;
 }
+
+static NP_NOINLINE void mem_writeB(unsigned int addr, unsigned char data);
 
 static INLINE void tlcsFastMemWriteB(unsigned int addr,unsigned char data)
 {
@@ -367,27 +344,9 @@ static INLINE void tlcsMemWriteWaddrB(unsigned int addr, unsigned short data)
 
 
 /* NP14: one shared copy for jumps, calls and returns; code in ROM first */
-static NP_NOINLINE unsigned char *np_getAddress(unsigned int addr)
-{
-    unsigned int off = addr - 0x200000;
-    if (off < 0x200000)
-        return &mainrom[off];
-    return get_address(addr);
-}
+static NP_NOINLINE unsigned char *np_getAddress(unsigned int addr);
 
-static NP_NOINLINE void np_memWriteW(unsigned int addr, unsigned short data)
-{
-    NP_VRAM(addr & 0xFFFFFF, 2);
-    if ((addr&0xFFFFFF)>0x00003fff && (addr&0xFFFFFF)<0x00018000)
-        tlcsFastMemWriteW(addr, data);
-    else
-    {
-        unsigned char ps = np_sec;
-        np_sec = 11;
-        tlcsMemWriteW(addr, data);
-        np_sec = ps;
-    }
-}
+static NP_NOINLINE void np_memWriteW(unsigned int addr, unsigned short data);
 #define mem_writeW np_memWriteW
 
 // write a long word (data) to a memory address (addr)
@@ -417,20 +376,7 @@ static INLINE void tlcsMemWriteL(unsigned int addr, unsigned int data)
    }
 }
 
-static NP_NOINLINE void np_memWriteL(unsigned int addr, unsigned int data)
-{
-    unsigned int a = addr & 0xFFFFFF;
-    NP_VRAM(a, 4);
-    if (a > 0x00003fff && a < 0x00018000)
-        tlcsFastMemWriteL(addr, data);
-    else
-    {
-        unsigned char ps = np_sec;
-        np_sec = 11;
-        tlcsMemWriteL(addr, data);
-        np_sec = ps;
-    }
-}
+static NP_NOINLINE void np_memWriteL(unsigned int addr, unsigned int data);
 #define mem_writeL np_memWriteL
 
 
@@ -455,7 +401,7 @@ static INLINE unsigned char readbyteSetLastbyte(void)
     else
     {
         j = *((unsigned short *)my_pc);
-        lastbyte = j>>8;
+        lastbyte = (unsigned char)(j>>8);
         my_pc+=2;
         return j;
     }
@@ -502,7 +448,7 @@ static INLINE unsigned short readwordSetLastbyte(void)
     {
         j = *((unsigned int *)my_pc);
 
-        lastbyte = j>>16;//let "them" do the &0xFF
+        lastbyte = (unsigned char)(j>>16);//let "them" do the &0xFF
 
         my_pc+=3;
         return j;//let "them" do the &0xFFFF
@@ -555,7 +501,7 @@ static INLINE unsigned int read24SetLastbyte(void)
     else
     {
         i = *((unsigned int*)my_pc);
-        lastbyte = i >> 24;
+        lastbyte = (unsigned char)(i >> 24);
         i &= 0x00FFFFFF;
 
         my_pc+=4;
@@ -610,6 +556,12 @@ int np_idleOff = 0;   /* SINSALTO.TXT turns the detection off */
  *   - writes registers whose value does not come from the previous turn, or
  *     writes to memory the value that is already there,
  *   - and the flags tested are set inside the loop.
+ * NP45: two more kinds, from the sports games:
+ *     L: CP (5736),0 / JP Z,L                              Pocket Tennis
+ *     L: INCW 1,(4008) / CP (400A),0 / JR Z,L              Neo Geo Cup
+ * The second one counts its turns. Its answer is 3: the batch loop adds the
+ * turns that fit in the rest of the batch to the counter, and their time, so
+ * the result is the same as running them.
  * Returns 0 = no; 1 = yes, always; 2 = yes, but only with the present values
  * (it must be looked at again each time). */
 #define ZR(r, m) ((unsigned int)(m) << ((r) << 2))          /* bytes m of register r (XWA, XBC ... XSP) */
@@ -622,8 +574,13 @@ static unsigned int idle_regval(int r, int size)
 {
     return size == 0 ? *cregsB[r] : size == 1 ? *cregsW[r] : *cregsL[r];
 }
+static unsigned int idle_ctr;       /* answer 3: address of the counter, step and size */
+static int idle_ctrStep, idle_ctrSize, idle_ctrN, idle_ctrNear;
 static int tlcs_idleScan(const unsigned char *p, const unsigned char *end)
 {
+    unsigned int ra[8], ctr = 0;    /* memory used, to be compared with the counter's */
+    unsigned char rn[8];
+    int nra = 0, ni = 0;
     unsigned int rd = 0, wr = 0;    /* registers read before being written, registers written */
     int fl = 0;                     /* flags set in the loop: 0 no, 1 only Z (BIT), 2 all */
     int inner = 0, dyn = 0;
@@ -632,6 +589,14 @@ static int tlcs_idleScan(const unsigned char *p, const unsigned char *end)
     {
         unsigned int b = *p, op, addr, m;
         int size, r, dst = 0;
+        ni++;
+        if (p == end && ((b >= 0x70 && b <= 0x7F) || (b == 0xF2 && (p[4] & 0xF0) == 0xD0)))
+        {
+            /* NP45: the loop ends with JRL cc or JP cc,address */
+            unsigned int cc = (b == 0xF2 ? p[4] : b) & 15;
+            if (cc != 8 && !(fl == 2 || (fl == 1 && (cc == 6 || cc == 14)))) return 0;
+            break;
+        }
         if (b >= 0x60 && b <= 0x6F)
         {
             unsigned int cc = b & 15;
@@ -688,6 +653,19 @@ static int tlcs_idleScan(const unsigned char *p, const unsigned char *end)
         if (addr < 0x4000 || addr >= 0x17FFC) return 0;
         op = *p++;
         dst = size == 3;
+        if (!dst && size < 2 && op >= 0x60 && op <= 0x6F)                     /* INC, DEC #3,(mem) */
+        {
+            if (ctr || dyn || addr >= 0x6C00) return 0;
+            ctr = addr;
+            idle_ctrSize = 1 << size;
+            idle_ctrStep = op & 7 ? (int)(op & 7) : 8;
+            if (op & 8) idle_ctrStep = -idle_ctrStep;
+            fl = 0;                                                           /* its flags change every turn */
+            continue;
+        }
+        if (nra >= 8) return 0;
+        rn[nra] = (unsigned char)(dst ? (op >= 0xC8 ? 1 : 4) : 1 << size);
+        ra[nra++] = addr;
         if (!dst)
         {
             m = idle_mask(op & 7, size);
@@ -713,42 +691,38 @@ static int tlcs_idleScan(const unsigned char *p, const unsigned char *end)
             }
             else return 0;
             if (addr >= 0x7000 && addr < 0xC000) return 0;                    /* sound and video: not worth the risk */
-            now = mainram[addr - 0x4000];
-            if (n > 1) now |= mainram[addr - 0x3FFF] << 8;
-            if (n > 2) now |= (mainram[addr - 0x3FFE] << 16) | ((unsigned int)mainram[addr - 0x3FFD] << 24);
+            {
+                const unsigned char *q = &mainram[ROM_INDEX(addr - 0x4000)];
+                now = q[0];
+                if (n > 1) now |= q[1] << 8;
+                if (n > 2) now |= (q[2] << 16) | ((unsigned int)q[3] << 24);
+            }
             if (now != v) return 0x100;                                       /* not now */
             dyn = 1;
         }
     }
     if (rd & wr) return 0;
     if (inner && wr) return 0;
+    if (ctr)
+    {
+        int i;
+        if (dyn || inner || fl != 2) return 0;
+        for (i = 0; i < nra; i++) if (ra[i] + rn[i] > ctr && ra[i] < ctr + idle_ctrSize) return 0;
+        idle_ctrNear = 1;
+        for (i = 0; i < nra; i++) if (ra[i] >= 0x6BFC) idle_ctrNear = 0;      /* not plain work RAM */
+        idle_ctr = ctr; idle_ctrN = ni;
+        return 3;
+    }
     return dyn ? 2 : 1;
 #undef IDLE_RD
 }
 /* the answers for code in the cartridge, which does not change */
-static struct { const unsigned char *pc; signed char d8; unsigned char ans; } idle_seen[64];
-static NP_NOINLINE void tlcs_checkIdle(int d8)
-{
-    const unsigned char *p = my_pc;                 /* the jump target, start of the loop */
-    unsigned int k = ((unsigned int)(uintptr_t)p ^ ((unsigned int)(uintptr_t)p >> 6)) & 63, ans;
-    if (idle_seen[k].pc == p && idle_seen[k].d8 == d8)
-    {
-        ans = idle_seen[k].ans;
-        if (ans == 0) return;
-        if (ans == 1) { tlcs_halted = 2; return; }
-    }
-    {
-        unsigned char ps = np_sec;
-        np_sec = 14;
-        ans = tlcs_idleScan(p, p + (-d8) - 2);
-        np_sec = ps;
-    }
-    if (ans && ans != 0x100) tlcs_halted = 2;
-    if ((unsigned int)(p - mainrom) < 0x400000 && ans != 0x100)
-    {
-        idle_seen[k].pc = p; idle_seen[k].d8 = (signed char)d8; idle_seen[k].ans = (unsigned char)ans;
-    }
-}
+typedef struct { const unsigned char *pc; unsigned char len, ans, size, n, near; short step, turn; unsigned int ctr; } idle_t;
+static idle_t idle_seen[64], *idle_now;
+static const idle_t *ctrSeen;    /* NP46: the last counting loop seen, and when (instructions) */
+static unsigned ctrN;
+/* len: bytes from the start of the loop to the jump that closes it */
+static NP_NOINLINE void tlcs_checkIdle(int len);
 int tlcs_idleTest(const unsigned char *p, int n) { return tlcs_idleScan(p, p + n); }   /* for the tests on the PC */
 
 static INLINE void doJumpByte(void)
@@ -756,7 +730,7 @@ static INLINE void doJumpByte(void)
     signed char d8 = readbyte();
     my_pc+=d8;
     if (d8 <= -4 && d8 >= -32 && !np_idleOff)
-        tlcs_checkIdle(d8);
+        tlcs_checkIdle(-d8 - 2);
 }
 
 static INLINE void skipJumpByte(void)
@@ -768,6 +742,8 @@ static INLINE void doJumpWord(void)
 {
     signed short d16 = readword();
     my_pc+=d16;
+    if (d16 <= -5 && d16 >= -40 && !np_idleOff)     /* NP45 */
+        tlcs_checkIdle(-d16 - 3);
 }
 
 static INLINE void skipJumpWord(void)
@@ -931,66 +907,22 @@ static INLINE void set_cregs(void)  //optimized by Thor
 ////////////////////////////// LD ////////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ldRrB(void)
-{
-    *cregsB[lastbyte&7] = *regB;
-    return 4;
-}
-int ldRrW(void)
-{
-    *cregsW[lastbyte&7] = *regW;
-    return 4;
-}
-int ldRrL(void)
-{
-    *cregsL[lastbyte&7] = *regL;
-    return 4;
-}
-int ldrRB(void)
-{
-    *regB = *cregsB[lastbyte&7];
-    return 4;
-}
-int ldrRW(void)
-{
-    *regW = *cregsW[lastbyte&7];
-    return 4;
-}
+int ldRrB(void);
+int ldRrW(void);
+int ldRrL(void);
+int ldrRB(void);
+int ldrRW(void);
 int ldrRL(void)
 {
     *regL = *cregsL[lastbyte&7];
     return 4;
 }
-int ldr3B(void)
-{
-    *regB = lastbyte&7;
-    return 4;
-}
-int ldr3W(void)
-{
-    *regW = lastbyte&7;
-    return 4;
-}
-int ldr3L(void)
-{
-    *regL = lastbyte&7;
-    return 4;
-}
-int ldRIB(void)
-{
-    *cregsB[opcode&7] = readbyte();
-    return 2;
-}
-int ldRIW(void)
-{
-    *cregsW[opcode&7] = readword();
-    return 3;
-}
-int ldRIL(void)
-{
-    *cregsL[opcode&7] = readlong();
-    return 5;
-}
+int ldr3B(void);
+int ldr3W(void);
+int ldr3L(void);
+int ldRIB(void);
+int ldRIW(void);
+int ldRIL(void);
 int ldrIB(void)
 {
     *regB = readbyte();
@@ -1006,63 +938,17 @@ int ldrIL(void)
     *regL = readlong();
     return 6;
 }
-int ldRM00(void)
-{
-    *cregsB[lastbyte&7] = memB;
-    return 4;
-}
-int ldRM10(void)
-{
-    *cregsW[lastbyte&7] = memW;
-    return 4;
-}
-int ldRM20(void)
-{
-    *cregsL[lastbyte&7] = memL;
-    return 6;
-}
-int ldMR30B(void)
-{
-    mem_writeB(mem,*cregsB[lastbyte&7]);
-    return 4;
-}
-int ldMR30W(void)
-{
-    mem_writeW(mem,*cregsW[lastbyte&7]);
-    return 4;
-}
-int ldMR30L(void)
-{
-    mem_writeL(mem,*cregsL[lastbyte&7]);
-    return 6;
-}
-int ld8I(void)
-{
-    unsigned int num8 = readbyte();
-    tlcsMemWriteBaddrB(num8,readbyte());
-    return 5;
-}
-int ldw8I(void)
-{
-    unsigned int num8 = readbyte();
-    tlcsMemWriteWaddrB(num8,readword());
-    return 6;
-}
-int ldMI30(void)
-{
-    mem_writeB(mem,readbyte());
-    return 5;
-}
-int ldwMI30(void)
-{
-    mem_writeW(mem,readword());
-    return 6;
-}
-int ld16M00(void)
-{
-    mem_writeB(readword(),memB);
-    return 8;
-}
+int ldRM00(void);
+int ldRM10(void);
+int ldRM20(void);
+int ldMR30B(void);
+int ldMR30W(void);
+int ldMR30L(void);
+int ld8I(void);
+int ldw8I(void);
+int ldMI30(void);
+int ldwMI30(void);
+int ld16M00(void);
 int ldw16M10(void)
 {
     mem_writeW(readword(),memW);
@@ -1087,10 +973,7 @@ int ldwM1630(void)
 #define NG_PUSH_WORD(src,s) tlcsFastMemWriteW(gen_regsXSP-=2,src); return s;
 #define NG_PUSH_LONG(src,s) tlcsFastMemWriteL(gen_regsXSP-=4,src); return s;
 
-int pushsr(void)
-{
-    NG_PUSH_WORD((unsigned short)gen_regsSR&0x0000ffff, 4);
-}
+int pushsr(void);
 int pushF(void)
 {
     NG_PUSH_BYTE((unsigned char)gen_regsSR&0x000000ff, 3);
@@ -1099,18 +982,9 @@ int pushA(void)
 {
     NG_PUSH_BYTE(*cregsB[1], 3);
 }
-int pushRW(void)
-{
-    NG_PUSH_WORD(*cregsW[opcode&7], 3);
-}
-int pushRL(void)
-{
-    NG_PUSH_LONG(*cregsL[opcode&7], 5);
-}
-int pushrB(void)
-{
-    NG_PUSH_BYTE(*regB, 5);
-}
+int pushRW(void);
+int pushRL(void);
+int pushrB(void);
 int pushrW(void)
 {
     NG_PUSH_WORD(*regW, 5);
@@ -1119,14 +993,8 @@ int pushrL(void)
 {
     NG_PUSH_LONG(*regL, 7);
 }
-int pushI(void)
-{
-    NG_PUSH_BYTE(readbyte(), 4);
-}
-int pushwI(void)
-{
-    NG_PUSH_WORD(readword(), 5);
-}
+int pushI(void);
+int pushwI(void);
 int pushM00(void)
 {
     NG_PUSH_BYTE(memB, 7);
@@ -1161,24 +1029,9 @@ int popA(void)
     gen_regsXSP+=1;
     return 4;
 }
-int popRW(void)
-{
-    *cregsW[opcode&7] = mem_readW(gen_regsXSP);
-    gen_regsXSP+=2;
-    return 4;
-}
-int popRL(void)
-{
-    *cregsL[opcode&7] = mem_readL(gen_regsXSP);
-    gen_regsXSP+=4;
-    return 6;
-}
-int poprB(void)
-{
-    *regB = mem_readB(gen_regsXSP);
-    gen_regsXSP+=1;
-    return 6;
-}
+int popRW(void);
+int popRL(void);
+int poprB(void);
 int poprW(void)
 {
     *regW = mem_readW(gen_regsXSP);
@@ -1191,12 +1044,7 @@ int poprL(void)
     gen_regsXSP+=4;
     return 8;
 }
-int popM30(void)
-{
-    mem_writeB(mem,mem_readB(gen_regsXSP));
-    gen_regsXSP+=1;
-    return 6;
-}
+int popM30(void);
 int popwM30(void)
 {
     mem_writeW(mem,mem_readW(gen_regsXSP));
@@ -1213,11 +1061,7 @@ int ldaRMW30(void)
     *cregsW[lastbyte&7] = (unsigned short)(mem&0x0000ffff);
     return 4;
 }
-int ldaRML30(void)
-{
-    *cregsL[lastbyte&7] = mem;
-    return 4;
-}
+int ldaRML30(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// LDAR //////////////////////////////////////////
@@ -1270,13 +1114,7 @@ int exRrW(void) // EX R,r  11011rrr 10111RRR
     return 5;
 }
 
-int exMRB00(void) // EX (mem),R 10000mmm 00110RRR
-{
-    unsigned char i = memB;
-    mem_writeB(mem,*cregsB[lastbyte&7]);
-    *cregsB[lastbyte&7] = i;
-    return 6;
-}
+int exMRB00(void);
 
 int exMRW10(void) // EX (mem),R 10010mmm 00110RRR
 {
@@ -1376,65 +1214,7 @@ int ldiw(void)  // LDIW (XDE+),(XHL+) 10010011 00010000
  * same), with the same registers, flags, clock count and extra memory
  * cycles. Anything else (I/O registers, special areas) goes the old way. */
 int np_blockOld = 0;   /* BLOQUES_VIEJO.TXT: always the old way, to compare */
-static int np_blockFast(unsigned int *dst, unsigned int *src, int word, int *clk)
-{
-    unsigned int bc = *cregsW[1], cnt = bc ? bc : 65536, k = cnt < 36 ? cnt : 36;
-    unsigned int d = *dst, s = *src, sz = word ? 2 : 1, len = k * sz, i, mc = 0, last;
-    const unsigned char *sp;
-    unsigned char *dp;
-    if (np_blockOld || currentCommand == COMMAND_INFO_READ)
-        return 0;
-    if (d < 0x4000 || d + len > 0x18000)
-        return 0;
-    if (!word && d <= 0x87E2 && d + len > 0x87E2)
-        return 0;
-    last = s + len - sz;   /* address of the last element read */
-    if (s >= 0x4000 && s + len <= 0x18000)
-    {
-        if (!(last < (word ? 0x6CFFu : 0x6D00u) || s >= 0x7000))
-            return 0;
-        if (word && last >= 0x17FFF)
-            return 0;
-        sp = mainram + (s - 0x4000);
-    }
-    else if (s >= 0x200000 && s + len <= 0x400000)
-    {
-        if (word && last - 0x200000 >= 0x1FFFFF)
-            return 0;
-        sp = mainrom + (s - 0x200000);
-        mc = len;                       /* +1 per byte, +2 per word read from ROM */
-        if (s == 0x200000) mc -= sz;    /* ...except at its very first address */
-    }
-    else
-        return 0;
-    dp = mainram + (d - 0x4000);
-    if (np_linePend && d < 0xC000 && d + len > 0x9000) np_vramFlush();   /* NP39 */
-    if (word)
-        for (i = 0; i < len; i += 2)
-        {
-            unsigned char lo = sp[i], hi = sp[i + 1];
-            dp[i] = lo;
-            dp[i + 1] = hi;
-        }
-    else
-        for (i = 0; i < len; i++)
-            dp[i] = sp[i];
-    memoryCycles += mc;
-    *dst = d + len;
-    *src = s + len;
-    *cregsW[1] = (unsigned short)(cnt - k);
-    gen_regsSR = gen_regsSR & ~(HF|VF|NF);
-    np_blockElems += k;
-    if (cnt > k)
-    {
-        gen_regsSR = gen_regsSR | VF;
-        my_pc-=2;
-        *clk = 14 * k;
-    }
-    else
-        *clk = 14 * (k - 1) + 10;
-    return 1;
-}
+static int np_blockFast(unsigned int *dst, unsigned int *src, int word, int *clk);
 
 int ldir(void)  // LDIR (XDE+),(XHL+) 10000011 00010001
 // LDIR (XIX+),(XIY+) 10000101 00010001
@@ -1479,50 +1259,7 @@ int ldir(void)  // LDIR (XDE+),(XHL+) 10000011 00010001
     }
 }
 
-int ldirw(void) // LDIRW (XDE+),(XHL+) 10010011 00010001
-// LDIRW (XIX+),(XIY+) 10010101 00010001
-{
-    /* NP10: up to 36 elements per call (about one display line of
-     * time) instead of one, so a block copy is not dispatched again for
-     * every byte or word */
-    int n = 0, clocks = 0;
-    unsigned char ps = np_sec;
-    np_sec = 12;
-    if (np_blockFast(opcode&2 ? cregsL[2] : &gen_regsXIX, opcode&2 ? cregsL[3] : &gen_regsXIY, 1, &clocks))
-    {
-        np_sec = ps;
-        return clocks;
-    }
-    for (;;)
-    {
-        if (opcode&2)
-        { // XDE/XHL
-            mem_writeW(*cregsL[2],mem_readW(*cregsL[3]));
-            *cregsL[2]+= 2;
-            *cregsL[3]+= 2;
-        }
-        else
-        {  // XIX/XIY
-            mem_writeW(gen_regsXIX,mem_readW(gen_regsXIY));
-            gen_regsXIX+=2;
-            gen_regsXIY+=2;
-        }
-        np_blockElems++;
-        gen_regsSR = gen_regsSR & ~(HF|VF|NF);
-        if (--(*cregsW[1])) //BC
-        {
-            clocks+= 14;
-            if (++n < 36)
-                continue;
-            my_pc-=2;
-            gen_regsSR = gen_regsSR | VF;
-            np_sec = ps;
-            return clocks;
-        }
-        np_sec = ps;
-        return clocks + 10;
-    }
-}
+int ldirw(void);
 
 int ldd(void)  // LDD (XDE-),(XHL-) 10000011 00010010
 // LDD (XIX-),(XIY-) 10000101 00010010
@@ -1849,61 +1586,25 @@ static INLINE unsigned int MyAddL(unsigned int i, unsigned int j)
     return i;
 }
 
-int addRrB(void)
-{
-    *cregsB[lastbyte&7] = MyAddB(*cregsB[lastbyte&7],*regB);
-    return 4;
-}
-int addRrW(void)
-{
-    *cregsW[lastbyte&7] = MyAddW(*cregsW[lastbyte&7],*regW);
-    return 4;
-}
-int addRrL(void)
-{
-    *cregsL[lastbyte&7] = MyAddL(*cregsL[lastbyte&7],*regL);
-    return 7;
-}
+int addRrB(void);
+int addRrW(void);
+int addRrL(void);
 int addrIB(void)
 {
     *regB = MyAddB(*regB,readbyte());
     return 4;
 }
-int addrIW(void)
-{
-    *regW = MyAddW(*regW,readword());
-    return 4;
-}
-int addrIL(void)
-{
-    *regL = MyAddL(*regL,readlong());
-    return 7;
-}
+int addrIW(void);
+int addrIL(void);
 int addRMB00(void)
 {
     *cregsB[lastbyte&7] = MyAddB(*cregsB[lastbyte&7],memB);
     return 4;
 }
-int addRMW10(void)
-{
-    *cregsW[lastbyte&7] = MyAddW(*cregsW[lastbyte&7],memW);
-    return 4;
-}
-int addRML20(void)
-{
-    *cregsL[lastbyte&7] = MyAddL(*cregsL[lastbyte&7],memL);
-    return 6;
-}
-int addMRB00(void)
-{
-    mem_writeB(mem,MyAddB(memB,*cregsB[lastbyte&7]));
-    return 6;
-}
-int addMRW10(void)
-{
-    mem_writeW(mem,MyAddW(memW,*cregsW[lastbyte&7]));
-    return 6;
-}
+int addRMW10(void);
+int addRML20(void);
+int addMRB00(void);
+int addMRW10(void);
 int addMRL20(void)
 {
     mem_writeL(mem,MyAddL(memL,*cregsL[lastbyte&7]));
@@ -2086,41 +1787,21 @@ static INLINE unsigned int MySubL(unsigned int i, unsigned int j)
     return i;
 }
 
-int subRrB(void)
-{
-    *cregsB[lastbyte&7] = MySubB(*cregsB[lastbyte&7],*regB);
-    return 4;
-}
-int subRrW(void)
-{
-    *cregsW[lastbyte&7] = MySubW(*cregsW[lastbyte&7],*regW);
-    return 4;
-}
-int subRrL(void)
-{
-    *cregsL[lastbyte&7] = MySubL(*cregsL[lastbyte&7],*regL);
-    return 7;
-}
+int subRrB(void);
+int subRrW(void);
+int subRrL(void);
 int subrIB(void)
 {
     *regB = MySubB(*regB,readbyte());
     return 4;
 }
-int subrIW(void)
-{
-    *regW = MySubW(*regW,readword());
-    return 4;
-}
+int subrIW(void);
 int subrIL(void)
 {
     *regL = MySubL(*regL,readlong());
     return 7;
 }
-int subRMB00(void)
-{
-    *cregsB[lastbyte&7] = MySubB(*cregsB[lastbyte&7],memB);
-    return 4;
-}
+int subRMB00(void);
 int subRMW10(void)
 {
     *cregsW[lastbyte&7] = MySubW(*cregsW[lastbyte&7],memW);
@@ -2288,51 +1969,19 @@ int cpRrB(void)
     MySubB(*cregsB[lastbyte&7],*regB);
     return 4;
 }
-int cpRrW(void)
-{
-    MySubW(*cregsW[lastbyte&7],*regW);
-    return 4;
-}
+int cpRrW(void);
 int cpRrL(void)
 {
     MySubL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int cpr3B(void)
-{
-    MySubB(*regB,lastbyte&7);
-    return 4;
-}
-int cpr3W(void)
-{
-    MySubW(*regW,lastbyte&7);
-    return 4;
-}
-int cprIB(void)
-{
-    MySubB(*regB,readbyte());
-    return 4;
-}
-int cprIW(void)
-{
-    MySubW(*regW,readword());
-    return 4;
-}
-int cprIL(void)
-{
-    MySubL(*regL,readlong());
-    return 7;
-}
-int cpRMB00(void)
-{
-    MySubB(*cregsB[lastbyte&7],memB);
-    return 4;
-}
-int cpRMW10(void)
-{
-    MySubW(*cregsW[lastbyte&7],memW);
-    return 4;
-}
+int cpr3B(void);
+int cpr3W(void);
+int cprIB(void);
+int cprIW(void);
+int cprIL(void);
+int cpRMB00(void);
+int cpRMW10(void);
 int cpRML20(void)
 {
     MySubL(*cregsL[lastbyte&7],memL);
@@ -2353,11 +2002,7 @@ int cpMRL20(void)
     MySubL(memL,*cregsL[lastbyte&7]);
     return 6;
 }
-int cpMI00(void)
-{
-    MySubB(memB,readbyte());
-    return 6;
-}
+int cpMI00(void);
 int cpwMI10(void)
 {
     MySubW(memW,readword());
@@ -2368,44 +2013,15 @@ int cpwMI10(void)
 ////////////////////////////// INC ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int inc3rB(void) // INC #3,r    11001rrr 01100xxx
-{
-    unsigned int oldC = gen_regsSR & CF;
+int inc3rB(void);
 
-    *regB = MyAddB(*regB,((lastbyte&7) ? (lastbyte&7) : 8));
-    gen_regsSR = (gen_regsSR & ~CF) | oldC;
-    return 4;
-}
+int inc3rW(void);
 
-int inc3rW(void) // INC #3,r    11011rrr 01100xxx
-{
-    *regW+= ((lastbyte&7) ? (lastbyte&7) : 8);
-    return 4;
-}
+int inc3rL(void);
 
-int inc3rL(void) // INC #3,r    11101rrr 01100xxx
-{
-    *regL+= ((lastbyte&7) ? (lastbyte&7) : 8);
-    return 4;
-}
+int inc3M00(void);
 
-int inc3M00(void) // INC #3,(mem)   10000mmm 01100xxx
-{
-    unsigned int oldC = gen_regsSR & CF;
-
-    mem_writeB(mem,MyAddB(memB,((lastbyte&7) ? (lastbyte&7) : 8)));
-    gen_regsSR = (gen_regsSR & ~CF) | oldC;
-    return 6;
-}
-
-int incw3M10(void) // INCW #3,(mem)  10010mmm 01100xxx
-{
-    unsigned int oldC = gen_regsSR & CF;
-
-    mem_writeW(mem,MyAddW(memW,((lastbyte&7) ? (lastbyte&7) : 8)));
-    gen_regsSR = (gen_regsSR & ~CF) | oldC;
-    return 6;
-}
+int incw3M10(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// DEC ///////////////////////////////////////////
@@ -2420,35 +2036,13 @@ int dec3rB(void) // DEC #3,r    11001rrr 01101xxx
     return 4;
 }
 
-int dec3rW(void) // DEC #3,r    11011rrr 01101xxx
-{
-    *regW-= ((lastbyte&7) ? (lastbyte&7) : 8);
-    return 4;
-}
+int dec3rW(void);
 
-int dec3rL(void) // DEC #3,r    11101rrr 01101xxx
-{
-    *regL-= ((lastbyte&7) ? (lastbyte&7) : 8);
-    return 5;
-}
+int dec3rL(void);
 
-int dec3M00(void) // DEC #3,(mem)   10000mmm 01101xxx
-{
-    unsigned int oldC = gen_regsSR & CF;
+int dec3M00(void);
 
-    mem_writeB(mem,MySubB(memB,((lastbyte&7) ? (lastbyte&7) : 8)));
-    gen_regsSR = (gen_regsSR & ~CF) | oldC;
-    return 6;
-}
-
-int decw3M10(void) // DECW #3,(mem)  10010mmm 01101xxx
-{
-    unsigned int oldC = gen_regsSR & CF;
-
-    mem_writeW(mem,MySubW(memW,((lastbyte&7) ? (lastbyte&7) : 8)));
-    gen_regsSR = (gen_regsSR & ~CF) | oldC;
-    return 6;
-}
+int decw3M10(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// NEG ///////////////////////////////////////////
@@ -2459,11 +2053,7 @@ int negrB(void)
     *regB = MySubB(0,*regB);
     return 5;
 }
-int negrW(void)
-{
-    *regW = MySubW(0,*regW);
-    return 5;
-}
+int negrW(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// EXTZ //////////////////////////////////////////
@@ -2474,24 +2064,13 @@ int extzrW(void)
     *regW&=0x00ff;
     return 4;
 }
-int extzrL(void)
-{
-    *regL&=0x0000ffff;
-    return 4;
-}
+int extzrL(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// EXTS //////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int extsrW(void) // EXTS r    11011rrr 00010011
-{
-    if (*regW&0x80)
-        *regW|=0xff00;
-    else
-        *regW&=0x00ff;
-    return 5;
-}
+int extsrW(void);
 
 int extsrL(void) // EXTS r    11101rrr 00010011
 {
@@ -2633,11 +2212,7 @@ int mulRrB(void) // MUL RR,r    11001rrr 01000RRR
     return 18;
 }
 
-int mulRrW(void) // MUL RR,r    11011rrr 01000RRR
-{
-    *cregsL[lastbyte&7] = (*cregsW[lastbyte&7]) * (*regW);
-    return 26;
-}
+int mulRrW(void);
 
 int mulrIB(void) // MUL rr,#    11001rrr 00001000 xxxxxxxx
 {
@@ -2652,17 +2227,9 @@ int mulrIB(void) // MUL rr,#    11001rrr 00001000 xxxxxxxx
     return 18;
 }
 
-int mulrIW(void) // MUL rr,#    11011rrr 00001000 xxxxxxxx xxxxxxxx
-{
-    *((unsigned int *)regW) = (*regW) * readword();
-    return 26;
-}
+int mulrIW(void);
 
-int mulRMB00(void) // MUL RR,(mem)   10000mmm 01000RRR
-{
-    *cregsW[(lastbyte&7)>>1] = (*cregsB[lastbyte&7]) * memB;
-    return 18;
-}
+int mulRMB00(void);
 
 int mulRMW10(void) // MUL RR,(mem)   10010mmm 01000RRR
 {
@@ -3010,29 +2577,9 @@ int mdec4(void) // MDEC4 #,r    11011rrr 00111110 xxxxxxxx xxxxxxxx
 ////////////////////////////// AND ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-unsigned char MyAndB(unsigned char i, unsigned char j)
-{
-    // 100% correct
-    i&= j;
-    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF|CF);
-    gen_regsSR = gen_regsSR |
-                 (i & SF) |
-                 ((i) ? HF : HF|ZF)
-				 ;
-    parityB(i);
-    return i;
-}
+unsigned char MyAndB(unsigned char i, unsigned char j);
 
-unsigned short MyAndW(unsigned short i, unsigned short j)
-{
-    i&= j;
-    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF|CF);
-    gen_regsSR = gen_regsSR |
-                 ((i>>8) & SF) |
-                 ((i) ? HF : HF|ZF);
-    parityW(i);
-    return i;
-}
+unsigned short MyAndW(unsigned short i, unsigned short j);
 
 unsigned int MyAndL(unsigned int i, unsigned int j)
 {
@@ -3044,11 +2591,7 @@ unsigned int MyAndL(unsigned int i, unsigned int j)
     return i;
 }
 
-int andRrB(void)
-{
-    *cregsB[lastbyte&7] = MyAndB(*cregsB[lastbyte&7],*regB);
-    return 4;
-}
+int andRrB(void);
 int andRrW(void)
 {
     *cregsW[lastbyte&7] = MyAndW(*cregsW[lastbyte&7],*regW);
@@ -3059,16 +2602,8 @@ int andRrL(void)
     *cregsL[lastbyte&7] = MyAndL(*cregsL[lastbyte&7],*regL);
     return 7;
 }
-int andrIB(void)
-{
-    *regB = MyAndB(*regB,readbyte());
-    return 4;
-}
-int andrIW(void)
-{
-    *regW = MyAndW(*regW,readword());
-    return 4;
-}
+int andrIB(void);
+int andrIW(void);
 int andrIL(void)
 {
     *regL = MyAndL(*regL,readlong());
@@ -3089,11 +2624,7 @@ int andRML20(void)
     *cregsL[lastbyte&7] = MyAndL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int andMRB00(void)
-{
-    mem_writeB(mem,MyAndB(memB,*cregsB[lastbyte&7]));
-    return 6;
-}
+int andMRB00(void);
 int andMRW10(void)
 {
     mem_writeW(mem,MyAndW(memW,*cregsW[lastbyte&7]));
@@ -3104,16 +2635,8 @@ int andMRL20(void)
     mem_writeL(mem,MyAndL(memL,*cregsL[lastbyte&7]));
     return 10;
 }
-int andMI00(void)
-{
-    mem_writeB(mem,MyAndB(memB,readbyte()));
-    return 7;
-}
-int andwMI10(void)
-{
-    mem_writeW(mem,MyAndW(memW,readword()));
-    return 8;
-}
+int andMI00(void);
+int andwMI10(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// OR ////////////////////////////////////////////
@@ -3154,16 +2677,8 @@ static INLINE unsigned int MyOrL(unsigned int i, unsigned int j)
     return i;
 }
 
-int orRrB(void)
-{
-    *cregsB[lastbyte&7] = MyOrB(*cregsB[lastbyte&7],*regB);
-    return 4;
-}
-int orRrW(void)
-{
-    *cregsW[lastbyte&7] = MyOrW(*cregsW[lastbyte&7],*regW);
-    return 4;
-}
+int orRrB(void);
+int orRrW(void);
 int orRrL(void)
 {
     *cregsL[lastbyte&7] = MyOrL(*cregsL[lastbyte&7],*regL);
@@ -3184,31 +2699,15 @@ int orrIL(void)
     *regL = MyOrL(*regL,readlong());
     return 7;
 }
-int orRMB00(void)
-{
-    *cregsB[lastbyte&7] = MyOrB(*cregsB[lastbyte&7],memB);
-    return 4;
-}
-int orRMW10(void)
-{
-    *cregsW[lastbyte&7] = MyOrW(*cregsW[lastbyte&7],memW);
-    return 4;
-}
+int orRMB00(void);
+int orRMW10(void);
 int orRML20(void)
 {
     *cregsL[lastbyte&7] = MyOrL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int orMRB00(void)
-{
-    mem_writeB(mem,MyOrB(memB,*cregsB[lastbyte&7]));
-    return 6;
-}
-int orMRW10(void)
-{
-    mem_writeW(mem,MyOrW(memW,*cregsW[lastbyte&7]));
-    return 6;
-}
+int orMRB00(void);
+int orMRW10(void);
 int orMRL20(void)
 {
     mem_writeL(mem,MyOrL(memL,*cregsL[lastbyte&7]));
@@ -3264,31 +2763,15 @@ static INLINE unsigned int MyXorL(unsigned int i, unsigned int j)
     return i;
 }
 
-int xorRrB(void)
-{
-    *cregsB[lastbyte&7] = MyXorB(*cregsB[lastbyte&7],*regB);
-    return 4;
-}
+int xorRrB(void);
 int xorRrW(void)
 {
     *cregsW[lastbyte&7] = MyXorW(*cregsW[lastbyte&7],*regW);
     return 4;
 }
-int xorRrL(void)
-{
-    *cregsL[lastbyte&7] = MyXorL(*cregsL[lastbyte&7],*regL);
-    return 7;
-}
-int xorrIB(void)
-{
-    *regB = MyXorB(*regB,readbyte());
-    return 4;
-}
-int xorrIW(void)
-{
-    *regW = MyXorW(*regW,readword());
-    return 4;
-}
+int xorRrL(void);
+int xorrIB(void);
+int xorrIW(void);
 int xorrIL(void)
 {
     *regL = MyXorL(*regL,readlong());
@@ -3309,11 +2792,7 @@ int xorRML20(void)
     *cregsL[lastbyte&7] = MyXorL(*cregsL[lastbyte&7],memL);
     return 6;
 }
-int xorMRB00(void)
-{
-    mem_writeB(mem,MyXorB(memB,*cregsB[lastbyte&7]));
-    return 6;
-}
+int xorMRB00(void);
 int xorMRW10(void)
 {
     mem_writeW(mem,MyXorW(memW,*cregsW[lastbyte&7]));
@@ -3481,11 +2960,7 @@ int andcfArW(void)
     ANDCF(*regW, *cregsB[1]);
     return 4;
 }
-int andcf3M30(void)
-{
-    ANDCF(mem_readB(mem), lastbyte&7);
-    return 8;
-}
+int andcf3M30(void);
 int andcfAM30(void)
 {
     ANDCF(mem_readB(mem), *cregsB[1]);
@@ -3550,11 +3025,7 @@ int xorcfArB(void)
     XORCF(*regB, *cregsB[1]);
     return 4;
 }
-int xorcfArW(void)
-{
-    XORCF(*regW, *cregsB[1]);
-    return 4;
-}
+int xorcfArW(void);
 int xorcf3M30(void)
 {
     XORCF(mem_readB(mem), (lastbyte&7));
@@ -3597,21 +3068,13 @@ int zcf(void)
 
 #define BIT(A,B) gen_regsSR = (gen_regsSR & ~(ZF|NF)) | ((A & power2[B]) ? HF : HF|ZF);
 
-int bit4rB(void)
-{
-    BIT(*regB, readbyte());
-    return 4;
-}
+int bit4rB(void);
 int bit4rW(void)
 {
     BIT(*regW, readbyte());
     return 4;
 }
-int bit3M30(void)
-{
-    BIT(mem_readB(mem), lastbyte&7);
-    return 8;
-}
+int bit3M30(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// RES ///////////////////////////////////////////
@@ -3627,11 +3090,7 @@ int res4rW(void)
     *regW&= ~power2[readbyte()];
     return 4;
 }
-int res3M30(void)
-{
-    mem_writeB(mem,mem_readB(mem) & ~power2[lastbyte&7]);
-    return 8;
-}
+int res3M30(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// SET ///////////////////////////////////////////
@@ -3642,18 +3101,10 @@ int set4rB(void)
     *regB|= power2[readbyte()];
     return 4;
 }
-int set4rW(void)
-{
-    *regW|= power2[readbyte()];
-    return 4;
-}
+int set4rW(void);
 
 //Flavor
-int set3M30(void)
-{
-    mem_writeB(mem,  mem_readB(mem) | power2[lastbyte&7]);
-    return 8;
-}
+int set3M30(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// CHG ///////////////////////////////////////////
@@ -3775,16 +3226,8 @@ int nop(void)
 {
     return 1;
 }
-int normal(void)
-{
-    gen_regsSR = gen_regsSR & 0x7fff;
-    return 4;
-}
-int tmax(void)
-{
-    gen_regsSR = gen_regsSR | 0x0400;
-    return 4;
-}
+int normal(void);
+int tmax(void);
 int ei(void)
 {
     gen_regsSR = (gen_regsSR & 0x8fff) | (readbyte()<<12);
@@ -4604,44 +4047,9 @@ unsigned char MySlaB(unsigned char i, unsigned char nr)
     return i;
 }
 
-unsigned short MySlaW(unsigned short i, unsigned char nr)
-{
-    nr = ((nr) ? nr : 16);
-    for(;nr>0;nr--)
-    {
-        if (i&0x8000)
-            gen_regsSR|= CF;
-        else
-            gen_regsSR&= ~CF;
-        i = i << 1;
-    }
-    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF);
-    gen_regsSR = gen_regsSR |
-                 ((i>>8) & SF) |
-                 ((i) ? 0 : ZF);
-    parityW(i);
-    return i;
-}
+unsigned short MySlaW(unsigned short i, unsigned char nr);
 
-unsigned int MySlaL(unsigned int i, unsigned char nr)
-{
-    nr = ((nr) ? nr : 16);
-    for(;nr>0;nr--)
-    {
-        if (i&0x80000000)
-            gen_regsSR|= CF;
-        else
-            gen_regsSR&= ~CF;
-        i = i << 1;
-        state+= 2;
-    }
-    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF);
-    gen_regsSR = gen_regsSR |
-                 ((i>>24) & SF) |
-                 ((i) ? 0 : ZF);
-    parityL(i);
-    return i;
-}
+unsigned int MySlaL(unsigned int i, unsigned char nr);
 
 int sla4rB(void)
 {
@@ -4844,16 +4252,8 @@ int sll4rB(void)
     *regB = MySlaB(*regB,readbyte());
     return 6;
 }
-int sll4rW(void)
-{
-    *regW = MySlaW(*regW,readbyte());
-    return 6;
-}
-int sll4rL(void)
-{
-    *regL = MySlaL(*regL,readbyte());
-    return 8;
-}
+int sll4rW(void);
+int sll4rL(void);
 int sllArB(void)
 {
     *regB = MySlaB(*regB,*cregsB[1] & 0x0F);
@@ -4983,11 +4383,7 @@ int srl4rB(void)
     *regB = MySrlB(*regB,readbyte());
     return 6;
 }
-int srl4rW(void)
-{
-    *regW = MySrlW(*regW,readbyte());
-    return 6;
-}
+int srl4rW(void);
 int srl4rL(void)
 {
     *regL = MySrlL(*regL,readbyte());
@@ -5023,24 +4419,7 @@ int srlwM10(void)
 ////////////////////////////// RxD ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int rld00(void) // RLD A,(mem)   10000mmm 00000110
-{
-    unsigned char i,j;
-
-    i = memB;
-    j = (*cregsB[1])&0x0f;
-    *cregsB[1] = ((*cregsB[1])&0xf0)|((i&0xf0)>>4);
-    mem_writeB(mem,((i&0x0f)<<4)|j);
-    // update flags
-    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF|CF);
-    gen_regsSR = gen_regsSR |
-                 (*cregsB[1] & SF) |
-                 ((*cregsB[1]) ? 0 : ZF)
-				 ;
-   parityB(*cregsB[1]);
-
-   return 12;
-}
+int rld00(void);
 
 int rrd00(void) // RRD A,(mem)   10000mmm 00000111
 {
@@ -5084,41 +4463,11 @@ int jrcc0(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc1(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if (cond1())
-    {
-        doJumpByte();
-        return 8;
-    }
+int jrcc1(void);
 
-    skipJumpByte();
-    return 4;
-}
+int jrcc2(void);
 
-int jrcc2(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if (cond2())
-    {
-        doJumpByte();
-        return 8;
-    }
-
-    skipJumpByte();
-    return 4;
-}
-
-int jrcc3(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if (cond3())
-    {
-        doJumpByte();
-        return 8;
-    }
-
-    skipJumpByte();
-    return 4;
-}
+int jrcc3(void);
 
 int jrcc4(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
@@ -5144,71 +4493,17 @@ int jrcc5(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrcc6(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if (cond6())
-    {
-        doJumpByte();
-        return 8;
-    }
-    skipJumpByte();
-    return 4;
-}
+int jrcc6(void);
 
-int jrcc7(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if (cond7())
-    {
-        doJumpByte();
-        return 8;
-    }
+int jrcc7(void);
 
-    skipJumpByte();
-    return 4;
-}
+int jrcc8(void);
 
-int jrcc8(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-        doJumpByte();
-        return 8;
+int jrcc9(void);
 
-}
+int jrccA(void);
 
-int jrcc9(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if(notCond9())
-    {
-        skipJumpByte();
-        return 4;
-    }
-
-    doJumpByte();
-    return 8;
-}
-
-int jrccA(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if(notCondA())
-    {
-        skipJumpByte();
-        return 4;
-    }
-
-    doJumpByte();
-    return 8;
-}
-
-int jrccB(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if(notCondB())
-    {
-        skipJumpByte();
-        return 4;
-    }
-
-    doJumpByte();
-    return 8;
-}
+int jrccB(void);
 
 int jrccC(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
 {
@@ -5234,35 +4529,11 @@ int jrccD(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrccE(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if (notCondE())
-    {
-        // no need to read
-        skipJumpByte();
-        return 4;
-    }
-    doJumpByte();
-    return 8;
-}
+int jrccE(void);
 
-int jrccF(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
-{
-    if(notCondF())
-    {
-        skipJumpByte();
-        return 4;
-    }
+int jrccF(void);
 
-    doJumpByte();
-    return 8;
-}
-
-int jrlcc0(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
-{
-    skipJumpWord();
-    return 4;
-}
+int jrlcc0(void);
 
 int jrlcc1(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
@@ -5348,12 +4619,7 @@ int jrlcc7(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 4;
 }
 
-int jrlcc8(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
-{
-        doJumpWord();
-        return 8;
-
-}
+int jrlcc8(void);
 
 int jrlcc9(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
@@ -5415,17 +4681,7 @@ int jrlccD(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
     return 8;
 }
 
-int jrlccE(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
-{
-    //Thor
-    if (notCondE())
-    {
-        skipJumpWord();
-        return 4;
-    }
-    doJumpWord();
-    return 8;
-}
+int jrlccE(void);
 
 int jrlccF(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 {
@@ -5440,15 +4696,17 @@ int jrlccF(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
 }
 
 /* JP cc,mem */
+/* NP45: the jump itself, once for all the conditions; a short jump back with
+ * the address written in it (F2 aa aa aa Dc) can close a wait loop */
+static NP_NOINLINE int np_jpMem(void);
+
 int jpccM300(void) { return 4; }
 
 int jpccM301(void) // JP cc,mem
 {
     if (cond1())
     {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
+        return np_jpMem();
     }
     else
         return 4;
@@ -5458,9 +4716,7 @@ int jpccM302(void) // JP cc,mem
 {
     if (cond2())
     {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
+        return np_jpMem();
     }
     else
         return 4;
@@ -5470,9 +4726,7 @@ int jpccM303(void) // JP cc,mem
 {
     if (cond3())
     {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
+        return np_jpMem();
     }
     else
         return 4;
@@ -5482,9 +4736,7 @@ int jpccM304(void) // JP cc,mem
 {
     if (cond4())
     {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
+        return np_jpMem();
     }
     else
         return 4;
@@ -5494,33 +4746,19 @@ int jpccM305(void) // JP cc,mem
 {
     if (cond5())
     {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
+        return np_jpMem();
     }
     else
         return 4;
 }
 
-int jpccM306(void) // JP cc,mem
-{
-    if (gen_regsSR & ZF)//cond6())
-    {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
-    }
-    else
-        return 4;
-}
+int jpccM306(void);
 
 int jpccM307(void) // JP cc,mem
 {
     if (gen_regsSR & CF)//cond7())
     {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
+        return np_jpMem();
     }
     else
         return 4;
@@ -5528,9 +4766,7 @@ int jpccM307(void) // JP cc,mem
 
 int jpccM308(void) // JP cc,mem
 {
-        gen_regsPC = mem;
-        my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-        return 8;
+        return np_jpMem();
     //else
 }
 
@@ -5541,9 +4777,7 @@ int jpccM309(void) // JP cc,mem
         return 4;
     }
 
-    gen_regsPC = mem;
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    return 8;
+    return np_jpMem();
 }
 
 int jpccM30A(void) // JP cc,mem
@@ -5553,9 +4787,7 @@ int jpccM30A(void) // JP cc,mem
         return 4;
     }
 
-    gen_regsPC = mem;
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    return 8;
+    return np_jpMem();
 }
 
 int jpccM30B(void) // JP cc,mem
@@ -5565,9 +4797,7 @@ int jpccM30B(void) // JP cc,mem
         return 4;
     }
 
-    gen_regsPC = mem;
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    return 8;
+    return np_jpMem();
 }
 
 int jpccM30C(void) // JP cc,mem
@@ -5577,9 +4807,7 @@ int jpccM30C(void) // JP cc,mem
         return 4;
     }
 
-    gen_regsPC = mem;
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    return 8;
+    return np_jpMem();
 }
 
 int jpccM30D(void) // JP cc,mem
@@ -5589,9 +4817,7 @@ int jpccM30D(void) // JP cc,mem
         return 4;
     }
 
-    gen_regsPC = mem;
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    return 8;
+    return np_jpMem();
 }
 
 int jpccM30E(void) // JP cc,mem
@@ -5601,9 +4827,7 @@ int jpccM30E(void) // JP cc,mem
         return 4;
     }
 
-    gen_regsPC = mem;
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    return 8;
+    return np_jpMem();
 }
 
 int jpccM30F(void) // JP cc,mem
@@ -5613,9 +4837,7 @@ int jpccM30F(void) // JP cc,mem
         return 4;
     }
 
-    gen_regsPC = mem;
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    return 8;
+    return np_jpMem();
 }
 
 
@@ -5633,14 +4855,7 @@ int call16(void) // CALL #16    00011100 xxxxxxxx xxxxxxxx
     return 12;
 }
 
-int call24(void) // CALL #24    00011101 xxxxxxxx xxxxxxxx xxxxxxxx
-{
-    unsigned int address = read24();
-
-    tlcsFastMemWriteL(gen_regsXSP-=4,NP_PCR());
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC = address);
-    return 12;
-}
+int call24(void);
 
 int calr(void)  // CALR $+3+d16   00011110 xxxxxxxx xxxxxxxx
 {
@@ -5854,13 +5069,7 @@ int djnzW(void) // DJNZ r,$+3+d8  11011rrr 00011100 xxxxxxxx
 ////////////////////////////// RET ///////////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int ret(void)  // RET     00001110
-{
-    gen_regsPC = mem_readL(gen_regsXSP);
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    gen_regsXSP+= 4;
-    return 9;
-}
+int ret(void);
 
 /* RET cc    10110000 1111cccc */
 int retcc0(void) { return 6; }
@@ -6058,28 +5267,13 @@ int retd(void)  // RETD d16    00001111 xxxxxxxx xxxxxxxx
     return 9;
 }
 
-int reti(void)  // RETI     00000111
-{
-    gen_regsSR = mem_readW(gen_regsXSP);
-    gen_regsXSP+= 2;
-    gen_regsPC = mem_readL(gen_regsXSP);
-    gen_regsXSP+= 4;
-
-    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
-    set_cregs();
-
-    return 12;
-}
+int reti(void);
 
 //////////////////////////////////////////////////////////////////////////////
 ////////////////////////////// undefined /////////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int udef(void)
-{
-    m_bIsActive = 0;
-    return 1;
-}
+int udef(void);
 
 //////////////////////////////////////////////////////////////////////////////
 //////////////////////////////// BIOS calls  /////////////////////////////////
@@ -6931,63 +6125,21 @@ int (*decode_tableF0[256])() =
 //////////////////////// decode instructions /////////////////////////////////
 //////////////////////////////////////////////////////////////////////////////
 
-int decode80(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) scr.B
-{
-    mem = *cregsL[opcode&7];
-    memB = mem_readB(mem);
-    lastbyte = readbyte();
-    return decode_table80[lastbyte]();
-}
+int decode80(void);
 
-int decode88(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) scr.B
-{
-    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
-    memB = mem_readB(mem);
-    return 2 + decode_table80[lastbyte]();
-}
+int decode88(void);
 
-int decode90(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) scr.W
-{
-    mem = *cregsL[opcode&7];
-    memW = mem_readW(mem);
-    lastbyte = readbyte();
-    return decode_table90[lastbyte]();
-}
+int decode90(void);
 
-int decode98(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) scr.W
-{
-    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
-    memW = mem_readW(mem);
-    return 2 + decode_table98[lastbyte]();
-}
+int decode98(void);
 
-int decodeA0(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) scr.L
-{
-    mem = *cregsL[opcode&7];
-    memL = mem_readL(mem);
-    lastbyte = readbyte();
-    return decode_tableA0[lastbyte]();
-}
+int decodeA0(void);
 
-int decodeA8(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) scr.L
-{
-    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
-    memL = mem_readL(mem);
-    return 2 + decode_tableA0[lastbyte]();
-}
+int decodeA8(void);
 
-int decodeB0(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) dst
-{
-    mem = *cregsL[opcode&7];
-    lastbyte = readbyte();
-    return decode_tableB0[lastbyte]();
-}
+int decodeB0(void);
 
-int decodeB8(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) dst
-{
-    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
-    return 2 + decode_tableB8[lastbyte]();
-}
+int decodeB8(void);
 
 int decodeBB(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) dst
 {
@@ -7002,19 +6154,9 @@ int decodeC0(void)  // (n)                scr.B
     return 2 + decode_tableC0[lastbyte]();
 }
 
-int decodeC1(void)  //   (nn)             scr.B
-{
-    mem = readwordSetLastbyte();
-    memB = mem_readB(mem);
-    return 2 + decode_tableC0[lastbyte]();
-}
+int decodeC1(void);
 
-int decodeC2(void)  //     (nnn)           scr.B
-{
-    mem = read24SetLastbyte();
-    memB = mem_readB(mem);
-    return 3 + decode_tableC0[lastbyte]();
-}
+int decodeC2(void);
 
 int decodeC3(void)  //       (mem)         scr.B
 {
@@ -7070,28 +6212,11 @@ int decodeC4(void)  //         (-xrr)       scr.B
     return 3 + decode_tableC0[lastbyte]();
 }
 
-int decodeC5(void)  //           (xrr+)     scr.B
-{
-    unsigned char reg = readbyteSetLastbyte();
+int decodeC5(void);
 
-    mem = *allregsL[reg];
-    memB = mem_readB(mem);
-    *allregsL[reg]+= 1<<(reg&3);    // post-increment
-    return 3 + decode_tableC0[lastbyte]();
-}
+int decodeC7(void);
 
-int decodeC7(void)  // r                reg.B
-{
-    regB = allregsB[readbyteSetLastbyte()];
-    return 1 + decode_tableC8[lastbyte]();
-}
-
-int decodeC8(void)  // W  A  B  C  D  E  H  L  reg.B
-{
-    regB = cregsB[opcode&7];
-    lastbyte = readbyte();
-    return decode_tableC8[lastbyte]();
-}
+int decodeC8(void);
 
 int decodeD0(void)  // (n)                scr.W
 {
@@ -7100,19 +6225,9 @@ int decodeD0(void)  // (n)                scr.W
     return 2 + decode_tableD0[lastbyte]();
 }
 
-int decodeD1(void)  //   (nn)             scr.W
-{
-    mem = readwordSetLastbyte();
-    memW = mem_readW(mem);
-    return 2 + decode_tableD0[lastbyte]();
-}
+int decodeD1(void);
 
-int decodeD2(void)  //     (nnn)           scr.W
-{
-    mem = read24SetLastbyte();
-    memW = mem_readW(mem);
-    return 3 + decode_tableD0[lastbyte]();
-}
+int decodeD2(void);
 
 int decodeD3(void)  //       (mem)         scr.W
 {
@@ -7168,28 +6283,11 @@ int decodeD4(void)  //         (-xrr)       scr.W
     return 3 + decode_tableD0[lastbyte]();
 }
 
-int decodeD5(void)  //           (xrr+)     scr.W
-{
-    unsigned char reg = readbyteSetLastbyte();
+int decodeD5(void);
 
-    mem = (*allregsL[reg]);
-    memW = mem_readW(mem);
-    *allregsL[reg]+= 1<<(reg&3);   // post-increment
-    return 3 + decode_tableD0[lastbyte]();
-}
+int decodeD7(void);
 
-int decodeD7(void)  // r                reg.W
-{
-    regW = allregsW[readbyteSetLastbyte()];
-    return 1 + decode_tableD8[lastbyte]();
-}
-
-int decodeD8(void)  // WA  BC  DE  HL  IX  IY  IZ  SP  reg.W
-{
-    regW = cregsW[opcode&7];
-    lastbyte = readbyte();
-    return decode_tableD8[lastbyte]();
-}
+int decodeD8(void);
 
 int decodeE0(void)  // (n)                scr.L
 {
@@ -7205,12 +6303,7 @@ int decodeE1(void)  //   (nn)             scr.L
     return 2 + decode_tableE0[lastbyte]();
 }
 
-int decodeE2(void)  //     (nnn)           scr.L
-{
-    mem = read24SetLastbyte();
-    memL = mem_readL(mem);
-    return 3 + decode_tableE0[lastbyte]();
-}
+int decodeE2(void);
 
 int decodeE3(void)  //       (mem)         scr.L
 {
@@ -7266,28 +6359,11 @@ int decodeE4(void)  //         (-xrr)       scr.L
     return 3 + decode_tableE0[lastbyte]();
 }
 
-int decodeE5(void)  //           (xrr+)     scr.L
-{
-    unsigned char reg = readbyteSetLastbyte();
+int decodeE5(void);
 
-    mem = (*allregsL[reg]);
-    memL = mem_readL(mem);
-    *allregsL[reg]+= 1<<(reg&3);   // post-increment
-    return 3 + decode_tableE0[lastbyte]();
-}
+int decodeE7(void);
 
-int decodeE7(void)  // r                reg.L
-{
-    regL = allregsL[readbyteSetLastbyte()];
-    return 1 + decode_tableE8[lastbyte]();
-}
-
-int decodeE8(void)  // XWA  XBC  XDE  XHL  XIX  XIY  XIZ  XSP  reg.L
-{
-    regL = cregsL[opcode&7];
-    lastbyte = readbyte();
-    return decode_tableE8[lastbyte]();
-}
+int decodeE8(void);
 
 int decodeF0(void)  // (n)                dst
 {
@@ -7295,61 +6371,11 @@ int decodeF0(void)  // (n)                dst
     return 2 + decode_tableF0[lastbyte]();
 }
 
-int decodeF1(void)  //   (nn)             dst
-{
-   mem = readwordSetLastbyte();
-   return 2 + decode_tableF0[lastbyte]();
-}
+int decodeF1(void);
 
-int decodeF2(void)  //     (nnn)           dst
-{
-   mem = read24SetLastbyte();
-   return 3 + decode_tableF0[lastbyte]();
-}
+int decodeF2(void);
 
-int decodeF3(void)  //       (mem)         dst
-{
-   unsigned char reg = readbyte();
-   signed short d16;
-   int    retval = 0;
-
-   switch(reg&0x03)
-   {
-      case 0x00:
-         mem = *allregsL[reg];
-         retval = 5;
-         break;
-      case 0x01:
-         mem = *allregsL[reg]+(signed short)readword();
-         retval = 5;
-         break;
-      case 0x02:
-         break;
-      case 0x03:
-         switch(reg)
-         {
-            case 0x03:
-               reg = readbyte();
-               mem = *allregsL[reg]+(signed char)(*allregsB[readbyte()]);
-               retval = 8;
-               break;
-            case 0x07:
-               reg = readbyte();
-               mem = *allregsL[reg]+(signed short)(*allregsW[readbyte()]);
-               retval = 8;
-               break;
-            case 0x13:
-               d16 = (signed short)readword();
-               mem = NP_PCR() + d16;
-               retval = 5;
-               break;
-            default:
-               break;
-         }
-   }
-   lastbyte = readbyte();
-   return retval + decode_tableF0[lastbyte]();
-}
+int decodeF3(void);
 
 int decodeF4(void)  //         (-xrr)       dst
 {
@@ -7360,17 +6386,7 @@ int decodeF4(void)  //         (-xrr)       dst
     return 3 + decode_tableF0[lastbyte]();
 }
 
-int decodeF5(void)  //           (xrr+)     dst
-{
-   unsigned char reg;
-   int  retval;
-
-   reg = readbyteSetLastbyte();
-   mem = (*allregsL[reg]);
-   retval = 3 + decode_tableF0[lastbyte]();
-   *allregsL[reg]+= 1<<(reg&3);
-   return retval;
-}
+int decodeF5(void);
 
 // main instruction decode table
 int (*instr_table[256])()=
@@ -7412,11 +6428,13 @@ int (*instr_table[256])()=
    swi,  swi,  swi,  swi,  swi,  swi,  swi,  swi
 };
 
-void tlcs_init(void)
+static __attribute__((noinline)) void tlcs_init_in(void)
 {
     int i,j;
 
     np_vcLeft = 3;   /* NP42 */
+    np_vdpChanged = 1;
+    ctrSeen = 0;
     memset(idle_seen, 0, sizeof(idle_seen));   /* NP39 */
 
     // flags tables initialisation
@@ -7554,11 +6572,19 @@ void tlcs_init(void)
         }
     }
 }
+void tlcs_init(void)
+{
+    NP_REGS_IN(1);
+    tlcs_init_in();
+    NP_REGS_OUT(1);
+}
 
-void tlcs_reinit(void)
+static __attribute__((noinline)) void tlcs_reinit_in(void)
 {
     int j;
 
+    np_vdpChanged = 1;
+    ctrSeen = 0;
     memset(idle_seen, 0, sizeof(idle_seen));   /* NP39: another game or a loaded state */
 
     // initialize pointer structure for access to all registers in byte mode
@@ -7650,6 +6676,12 @@ void tlcs_reinit(void)
     set_cregs();
     my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
 }
+void tlcs_reinit(void)
+{
+    NP_REGS_IN(1);
+    tlcs_reinit_in();
+    NP_REGS_OUT(1);
+}
 
 static void tlcsDMA(unsigned char vector);
 
@@ -7731,9 +6763,15 @@ static INLINE void tlcs_interrupt(int irq)
     }
 }
 
-void tlcs_interrupt_wrapper(int irq)
+static __attribute__((noinline)) void tlcs_interrupt_wrapper_in(int irq)
 {
     tlcs_interrupt(irq);
+}
+void tlcs_interrupt_wrapper(int irq)
+{
+    NP_REGS_IN(0);
+    tlcs_interrupt_wrapper_in(irq);
+    NP_REGS_OUT(0);
 }
 
 #define DMAS0 ((unsigned int *)&ldcRegs[0x00])
@@ -7934,6 +6972,629 @@ static NP_NOINLINE int np_dacTimer(int stateChange, int nr, int mode, int *t, in
 }
 #define NP_DMAANY (*(unsigned int *)&cpuram[0x7C])
 
+static void tlcs1Timer(int stateChange, int timerNr, int run, int mode,
+                       int *t0, int *t1,
+                       int check0, int check1);
+
+// check and perform timer functions
+static INLINE void tlcsTimers(int stateChange)
+{
+    //Flavor, unroll these two calls into one function
+
+    // // check for updates
+    //  TREG0 = cpuram[0x22] ? cpuram[0x22] : 256;
+    //  TREG1 = cpuram[0x23] ? cpuram[0x23] : 256;
+    //  TREG2 = cpuram[0x26] ? cpuram[0x26] : 256;
+    //  TREG3 = cpuram[0x27] ? cpuram[0x27] : 256;
+    // timer 0 + 1
+    tlcs1Timer(stateChange, 0, T8RUN&3, T01MOD, &timer0, &timer1, TREG0, TREG1);
+    // timer 2 + 3
+    tlcs1Timer(stateChange, 2, (T8RUN>>2)&3, T23MOD, &timer2, &timer3, TREG2, TREG3);
+}
+
+static void tlcsTI0(void);
+
+/* enter the pending interrupt (its level is above the CPU's) */
+static NP_NOINLINE void tlcs_enterInterrupt(void);
+
+
+extern unsigned char *ngpScY;
+int ngOverflow = 0;
+
+/* skipRender != 0 means: run the emulation for this frame but do not render
+ * any video (used for libretro frameskip and for run-ahead / fast-forward
+ * frames whose output the frontend discards). The renderer is a pure function
+ * of emulation state, so skipping it does not affect the next frame. */
+static __attribute__((noinline)) void tlcs_execute_in(int cycles, int skipRender);
+void tlcs_execute(int cycles, int skipRender)
+{
+    NP_REGS_IN(1);
+    tlcs_execute_in(cycles, skipRender);
+    NP_REGS_OUT(1);
+}
+
+/* NP42: test only. What the program does with the voice channel: who switches
+ * it, and from where a voice is played. np_main writes it in the log. */
+struct np_sndEv np_sndEv[NP_SNDEVS];
+unsigned np_sndEvN = 0, np_sndEvLost = 0;
+unsigned int np_vcCode[8];              /* 0: place of the write; then the calls that led to it */
+int np_vcN = 0, np_vcLeft = 3;
+static __attribute__((noinline)) void np_sndTrace_in(int what, unsigned int data)
+{
+    if (np_sndEvN < NP_SNDEVS)
+    {
+        np_sndEv[np_sndEvN].what = (unsigned char)what;
+        np_sndEv[np_sndEvN].data = (unsigned char)data;
+        np_sndEv[np_sndEvN++].pc = NP_PCR() & 0xFFFFFF;
+    }
+    else np_sndEvLost++;
+}
+void np_sndTrace(int what, unsigned int data)
+{
+    NP_REGS_IN(1);
+    np_sndTrace_in(what, data);
+    NP_REGS_OUT(1);
+}
+static __attribute__((noinline)) void np_voiceStart_in(void)
+{
+    unsigned int sp = gen_regsXSP & 0xFFFFFF;
+    int i;
+    np_sndTrace_in(1, 0);
+    if (np_vcLeft <= 0 || np_vcN) return;
+    np_vcLeft--;
+    np_vcCode[np_vcN++] = NP_PCR() & 0xFFFFFF;
+    for (i = 0; i < 96 && np_vcN < 8; i += 2)
+    {
+        unsigned int v, r;
+        const unsigned char *c;
+        if (sp + i < 0x4000 || sp + i > 0x6FFC) break;
+        v = mem_readL(sp + i);
+        if (v < 0x200010 || v > 0x9FFFFF || (v > 0x3FFFFF && v < 0x800010)) continue;
+        c = get_address(v - 4);
+        if (!c) continue;
+        r = c[0] == 0x1D || c[1] == 0x1C || c[1] == 0x1E || (c[2] & 0xF8) == 0xE8 || (c[3] & 0xF8) == 0xE8;
+        if (r) np_vcCode[np_vcN++] = v;
+    }
+}
+void np_voiceStart(void)
+{
+    NP_REGS_IN(1);
+    np_voiceStart_in();
+    NP_REGS_OUT(1);
+}
+
+//////////////////////////////////////////////////////////////////////////////
+/* NP50: from here on, the busiest functions, one after another and the most
+ * used first (measured with pieces of code of five games). The processor's
+ * fast memory holds 16 KB: when they were spread over 90 KB they kept
+ * pushing each other out. The file is compiled with -fno-toplevel-reorder so
+ * that they stay in this order. */
+//////////////////////////////////////////////////////////////////////////////
+int ldRIL(void)
+{
+    *cregsL[opcode&7] = readlong();
+    return 5;
+}
+
+int decodeD8(void)  // WA  BC  DE  HL  IX  IY  IZ  SP  reg.W
+{
+    regW = cregsW[opcode&7];
+    lastbyte = readbyte();
+    return decode_tableD8[lastbyte]();
+}
+
+int ret(void)  // RET     00001110
+{
+    gen_regsPC = mem_readL(gen_regsXSP);
+    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
+    gen_regsXSP+= 4;
+    return 9;
+}
+
+int call24(void) // CALL #24    00011101 xxxxxxxx xxxxxxxx xxxxxxxx
+{
+    unsigned int address = read24();
+
+    tlcsFastMemWriteL(gen_regsXSP-=4,NP_PCR());
+    my_pc = np_c.pcBase = np_getAddress(gen_regsPC = address);
+    return 12;
+}
+
+int decodeC8(void)  // W  A  B  C  D  E  H  L  reg.B
+{
+    regB = cregsB[opcode&7];
+    lastbyte = readbyte();
+    return decode_tableC8[lastbyte]();
+}
+
+static __attribute__((noinline)) void tlcs_execute_in(int cycles, int skipRender)
+{
+    int elapsed;
+    int hCounter = ngOverflow;
+
+    while(cycles > 0)
+    {
+        /* AKTODO */
+        /* TODO/FIXME - perhaps this is too fast as a default? */
+        {
+            /* NP07: one line's worth of instructions (515 states). If the
+             * game executes HALT and no interrupt can be taken yet, nothing
+             * can happen until the timers and the line counter run after the
+             * batch, so the rest of the batch is skipped at once. */
+            int lim = 515>>(tlcsClockMulti-1);
+            unsigned n = 0, a = np_c.attn.all;
+            int ctrAt = -1;
+            /* NP37: memoryCycles adds up over the batch instead of being
+             * cleared and added for each instruction, and one word tells
+             * whether there is anything special to do */
+            /* NP50: memoryCycles counts everything, from -lim up to 0 */
+            memoryCycles = -lim;
+            for (;;)
+            {
+                if (__builtin_expect(a != 0, 0))
+                {
+                    if (DMAstate) ctrSeen = 0;
+                    memoryCycles += DMAstate;
+                    DMAstate = 0;
+                    if (interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12))
+                    {
+                        tlcs_enterInterrupt();
+                        ctrSeen = 0;
+                        memoryCycles += 18;
+                    }
+                }
+                {
+                    const unsigned char *p = my_pc;
+                    unsigned int op = *p;
+                    my_pc = (unsigned char *)p + 1;
+                    opcode = op;
+                    {
+                        int r = instr_table[op]();
+                        memoryCycles += r;
+                    }
+                }
+                n++;
+                a = np_c.attn.all;
+                if (__builtin_expect((a & 0xff00) != 0, 0))
+                {
+                    elapsed = memoryCycles + lim;
+                    if (tlcs_halted == 3)
+                    {
+                        /* NP45: a wait loop that counts its turns. Once a
+                         * whole turn has run in this batch (the jump alone
+                         * is not enough: an interrupt may have changed the
+                         * memory just before it), all the turns that end
+                         * inside the batch are added at once. */
+                        idle_t *c = idle_now;
+                        tlcs_halted = 0;
+                        a = np_c.attn.all;
+                        if (elapsed >= lim) { ctrSeen = c; ctrN = np_tlcsInstr + n; break; }
+                        if (interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12) || DMAstate) { ctrSeen = 0; continue; }
+                        /* NP46: the turn may have begun in the batch before:
+                         * between batches only an interrupt or a DMA changes
+                         * work RAM, and both clear ctrSeen. Its time is
+                         * always the same and is measured once. */
+                        if (ctrSeen == c && np_tlcsInstr + n - ctrN == c->n && (c->near || ctrAt >= 0) &&
+                            (c->turn > 0 || (ctrAt >= 0 && (c->turn = (short)(elapsed - ctrAt)) > 0)))
+                        {
+                            int turn = c->turn, k = (lim - elapsed) / turn;
+                            if (k > 0)
+                            {
+                                unsigned char *q = &mainram[ROM_INDEX(c->ctr - 0x4000)];
+                                int add = k * turn;
+                                if (c->size == 1) *q = (unsigned char)(*q + k * c->step);
+                                else
+                                {
+                                    unsigned int v = (q[0] | (q[1] << 8)) + (unsigned int)(k * c->step);
+                                    q[0] = (unsigned char)v; q[1] = (unsigned char)(v >> 8);
+                                }
+                                memoryCycles += add; elapsed += add;
+                                np_idleStates += add; np_idleCount++;
+                                if (elapsed >= lim) { ctrSeen = c; ctrN = np_tlcsInstr + n; break; }
+                            }
+                        }
+                        ctrSeen = c; ctrN = np_tlcsInstr + n; ctrAt = elapsed;
+                        continue;
+                    }
+                    /* 1 = HALT, 2 = wait loop (NP08) */
+                    if (!(interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12)) && elapsed < lim)
+                    {
+                        if (tlcs_halted == 1) { np_haltStates += lim - elapsed; np_haltCount++; }
+                        else { np_idleStates += lim - elapsed; np_idleCount++; }
+                        memoryCycles = 0;
+                    }
+                    tlcs_halted = 0;
+                    break;
+                }
+                if (memoryCycles >= 0) break;
+            }
+            elapsed = memoryCycles + lim;
+            np_tlcsInstr += n;
+            /* NP36: keep gen_regsPC exact between batches (profiler, saves) */
+            gen_regsPC = NP_PCR();
+            np_c.pcBase = my_pc;
+        }
+        {
+            extern volatile unsigned char np_sec;   /* NP05: sampling profiler */
+            np_sec = 4;
+            tlcsTimers(elapsed);
+            elapsed*=tlcsClockMulti;
+            soundStep(elapsed);
+            np_sec = 1;
+        }
+
+        hCounter-= elapsed;
+
+        if (hCounter < 0)
+        {
+            /* time equivalent to 1 horizontal line has passed */
+            myGraphicsBlitLine(!skipRender);
+
+            //NOTA     
+            
+            hCounter+= 515;
+            // now check what needs to be done at the
+            // beginning of this new line
+            // NOTA originalmente *scanlineY == 199 arregla Gals Fighter
+            if (*scanlineY < 151 || *scanlineY == finscan)
+            {
+                // HBlank
+                if (tlcsMemReadB(0x8000)&0x40)
+                {
+                    np_sec = 13;
+                    tlcsTI0();
+                    np_sec = 1;
+                }
+
+            }
+            else if (*scanlineY == 152)
+            {
+                /* VBlank */
+                if (tlcsMemReadB(0x8000)&0x80)
+                {
+                    np_sec = 13;
+                    tlcs_interrupt(2);
+                    np_sec = 1;
+                }
+            }
+
+        }
+        cycles-= elapsed;
+    }
+    ngOverflow = hCounter + cycles;
+
+    /* MHE used to sound update here!?!? */
+}
+
+int decodeE8(void)  // XWA  XBC  XDE  XHL  XIX  XIY  XIZ  XSP  reg.L
+{
+    regL = cregsL[opcode&7];
+    lastbyte = readbyte();
+    return decode_tableE8[lastbyte]();
+}
+
+int ldRM10(void)
+{
+    *cregsW[lastbyte&7] = memW;
+    return 4;
+}
+
+int ldRrW(void)
+{
+    *cregsW[lastbyte&7] = *regW;
+    return 4;
+}
+
+int ldRIB(void)
+{
+    *cregsB[opcode&7] = readbyte();
+    return 2;
+}
+
+int decode88(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) scr.B
+{
+    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
+    memB = mem_readB(mem);
+    return 2 + decode_table80[lastbyte]();
+}
+
+int ldRM00(void)
+{
+    *cregsB[lastbyte&7] = memB;
+    return 4;
+}
+
+int decodeD7(void)  // r                reg.W
+{
+    regW = allregsW[readbyteSetLastbyte()];
+    return 1 + decode_tableD8[lastbyte]();
+}
+
+int decode98(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) scr.W
+{
+    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
+    memW = mem_readW(mem);
+    return 2 + decode_table98[lastbyte]();
+}
+
+int ldMR30W(void)
+{
+    mem_writeW(mem,*cregsW[lastbyte&7]);
+    return 4;
+}
+
+int decode90(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) scr.W
+{
+    mem = *cregsL[opcode&7];
+    memW = mem_readW(mem);
+    lastbyte = readbyte();
+    return decode_table90[lastbyte]();
+}
+
+unsigned short MyAndW(unsigned short i, unsigned short j)
+{
+    i&= j;
+    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF|CF);
+    gen_regsSR = gen_regsSR |
+                 ((i>>8) & SF) |
+                 ((i) ? HF : HF|ZF);
+    parityW(i);
+    return i;
+}
+
+int decode80(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) scr.B
+{
+    mem = *cregsL[opcode&7];
+    memB = mem_readB(mem);
+    lastbyte = readbyte();
+    return decode_table80[lastbyte]();
+}
+
+int udef(void)
+{
+    m_bIsActive = 0;
+    return 1;
+}
+
+int andrIW(void)
+{
+    *regW = MyAndW(*regW,readword());
+    return 4;
+}
+
+int jrcc8(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+        doJumpByte();
+        return 8;
+
+}
+
+static NP_NOINLINE unsigned int mem_readL(unsigned int addr)
+{
+    unsigned int off = addr - 0x4000;
+    if (off < 0x13FFD && (off - 0x2DA2) >= 0x1E4)       /* not 0x6DA2-0x6F85 */
+        return mainram[off] | (mainram[off + 1] << 8) | (mainram[off + 2] << 16) | ((unsigned int)mainram[off + 3] << 24);
+    if (addr > 0x200000)
+        memoryCycles+=4;
+    {
+        unsigned char ps = np_sec;
+        unsigned int v;
+        np_sec = 11;
+        v = tlcsMemReadL(addr);
+        np_sec = ps;
+        return v;
+    }
+}
+
+int popRL(void)
+{
+    *cregsL[opcode&7] = mem_readL(gen_regsXSP);
+    gen_regsXSP+=4;
+    return 6;
+}
+
+int decodeF5(void)  //           (xrr+)     dst
+{
+   unsigned char reg;
+   int  retval;
+
+   reg = readbyteSetLastbyte();
+   mem = (*allregsL[reg]);
+   retval = 3 + decode_tableF0[lastbyte]();
+   *allregsL[reg]+= 1<<(reg&3);
+   return retval;
+}
+
+int pushRL(void)
+{
+    NG_PUSH_LONG(*cregsL[opcode&7], 5);
+}
+
+int ldRIW(void)
+{
+    *cregsW[opcode&7] = readword();
+    return 3;
+}
+
+static NP_NOINLINE unsigned char mem_readB(unsigned int addr)
+{
+    if (currentCommand != COMMAND_INFO_READ)
+    {
+        unsigned int off = addr - 0x4000;
+        if (off < 0x14000 && (off - 0x2D00) >= 0x300)   /* not 0x6D00-0x6FFF (Koyote) */
+            return mainram[off];
+        off = addr - 0x200000;
+        if (off < 0x200000)
+        {
+            if (off) memoryCycles++;
+            return mainrom[off];
+        }
+    }
+    if (addr > 0x200000)
+        memoryCycles++;
+    {
+        unsigned char ps = np_sec, v;
+        np_sec = 11;
+        v = tlcsMemReadB(addr);
+        np_sec = ps;
+        return v;
+    }
+}
+
+int decodeB8(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) dst
+{
+    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
+    return 2 + decode_tableB8[lastbyte]();
+}
+
+int inc3rW(void) // INC #3,r    11011rrr 01100xxx
+{
+    *regW+= ((lastbyte&7) ? (lastbyte&7) : 8);
+    return 4;
+}
+
+static NP_NOINLINE void tlcs_checkIdle(int len)
+{
+    const unsigned char *p = my_pc;                 /* the jump target, start of the loop */
+    unsigned int k = ((unsigned int)(uintptr_t)p ^ ((unsigned int)(uintptr_t)p >> 6)) & 63, ans;
+    if (idle_seen[k].pc == p && idle_seen[k].len == len)
+    {
+        ans = idle_seen[k].ans;
+        if (ans == 0) return;
+        if (ans == 1) { tlcs_halted = 2; return; }
+        if (ans == 3) { idle_now = &idle_seen[k]; tlcs_halted = 3; return; }
+    }
+    {
+        unsigned char ps = np_sec;
+        np_sec = 14;
+        ans = tlcs_idleScan(p, p + len);
+        np_sec = ps;
+    }
+    if (ans == 1 || ans == 2) tlcs_halted = 2;
+    if ((unsigned int)(p - mainrom) < 0x400000 && ans != 0x100)
+    {
+        idle_seen[k].pc = p; idle_seen[k].len = (unsigned char)len; idle_seen[k].ans = (unsigned char)ans;
+        if (ans == 3)
+        {
+            idle_seen[k].ctr = idle_ctr; idle_seen[k].step = (short)idle_ctrStep; idle_seen[k].size = (unsigned char)idle_ctrSize;
+            idle_seen[k].n = (unsigned char)idle_ctrN; idle_seen[k].turn = 0; idle_seen[k].near = (unsigned char)idle_ctrNear;
+            idle_now = &idle_seen[k]; tlcs_halted = 3;
+        }
+    }
+}
+
+static NP_NOINLINE int np_jpMem(void)
+{
+    const unsigned char *o = my_pc;
+    int d;
+    gen_regsPC = mem;
+    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
+    d = (int)(o - my_pc);
+    if (d >= 7 && d <= 48 && !np_idleOff && o[-5] == 0xF2 &&
+        (unsigned int)(o[-4] | (o[-3] << 8) | (o[-2] << 16)) == mem)
+        tlcs_checkIdle(d - 5);
+    return 8;
+}
+
+int cpMI00(void)
+{
+    MySubB(memB,readbyte());
+    return 6;
+}
+
+int incw3M10(void) // INCW #3,(mem)  10010mmm 01100xxx
+{
+    unsigned int oldC = gen_regsSR & CF;
+
+    mem_writeW(mem,MyAddW(memW,((lastbyte&7) ? (lastbyte&7) : 8)));
+    gen_regsSR = (gen_regsSR & ~CF) | oldC;
+    return 6;
+}
+
+int decodeD2(void)  //     (nnn)           scr.W
+{
+    mem = read24SetLastbyte();
+    memW = mem_readW(mem);
+    return 3 + decode_tableD0[lastbyte]();
+}
+
+int decodeC2(void)  //     (nnn)           scr.B
+{
+    mem = read24SetLastbyte();
+    memB = mem_readB(mem);
+    return 3 + decode_tableC0[lastbyte]();
+}
+
+int decodeC1(void)  //   (nn)             scr.B
+{
+    mem = readwordSetLastbyte();
+    memB = mem_readB(mem);
+    return 2 + decode_tableC0[lastbyte]();
+}
+
+static NP_NOINLINE void np_memWriteW(unsigned int addr, unsigned short data)
+{
+    if (NP_ISVDP(addr & 0xFFFFFF)) { np_vdpWrite(addr & 0xFFFFFF, data, 2); return; }
+    if ((addr&0xFFFFFF)>0x00003fff && (addr&0xFFFFFF)<0x00018000)
+        tlcsFastMemWriteW(addr, data);
+    else
+    {
+        unsigned char ps = np_sec;
+        np_sec = 11;
+        tlcsMemWriteW(addr, data);
+        np_sec = ps;
+    }
+}
+
+static NP_NOINLINE unsigned short mem_readW(unsigned int addr)
+{
+    if (currentCommand != COMMAND_INFO_READ)
+    {
+        unsigned int off = addr - 0x4000;
+        if (off < 0x13FFF && (off - 0x2CFF) >= 0x301)
+            return mainram[off] | (mainram[off + 1] << 8);
+        off = addr - 0x200000;
+        if (off < 0x1FFFFF)
+        {
+            if (off) memoryCycles+=2;
+            return mainrom[off] | (mainrom[off + 1] << 8);
+        }
+    }
+    if (addr > 0x200000)
+        memoryCycles+=2;
+    {
+        unsigned char ps = np_sec;
+        unsigned short v;
+        np_sec = 11;
+        v = tlcsMemReadW(addr);
+        np_sec = ps;
+        return v;
+    }
+}
+
+int jrcc6(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if (cond6())
+    {
+        doJumpByte();
+        return 8;
+    }
+    skipJumpByte();
+    return 4;
+}
+
+int jrccE(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if (notCondE())
+    {
+        // no need to read
+        skipJumpByte();
+        return 4;
+    }
+    doJumpByte();
+    return 8;
+}
+
 static INLINE void tlcs1Timer(int stateChange, int timerNr, int run, int mode,
                        int *t0, int *t1,
                        int check0, int check1)
@@ -8055,22 +7716,6 @@ static INLINE void tlcs1Timer(int stateChange, int timerNr, int run, int mode,
         *t1 = 0;
 }
 
-// check and perform timer functions
-static INLINE void tlcsTimers(int stateChange)
-{
-    //Flavor, unroll these two calls into one function
-
-    // // check for updates
-    //  TREG0 = cpuram[0x22] ? cpuram[0x22] : 256;
-    //  TREG1 = cpuram[0x23] ? cpuram[0x23] : 256;
-    //  TREG2 = cpuram[0x26] ? cpuram[0x26] : 256;
-    //  TREG3 = cpuram[0x27] ? cpuram[0x27] : 256;
-    // timer 0 + 1
-    tlcs1Timer(stateChange, 0, T8RUN&3, T01MOD, &timer0, &timer1, TREG0, TREG1);
-    // timer 2 + 3
-    tlcs1Timer(stateChange, 2, (T8RUN>>2)&3, T23MOD, &timer2, &timer3, TREG2, TREG3);
-}
-
 static void tlcsTI0(void)
 {
    if (((T01MOD & 3) == 0) && (T8RUN & 1))
@@ -8118,7 +7763,6 @@ static void tlcsTI0(void)
    }
 }
 
-/* enter the pending interrupt (its level is above the CPU's) */
 static NP_NOINLINE void tlcs_enterInterrupt(void)
 {
     int i;
@@ -8154,162 +7798,1049 @@ static NP_NOINLINE void tlcs_enterInterrupt(void)
     np_sec = ps;
 }
 
-
-extern unsigned char *ngpScY;
-int ngOverflow = 0;
-
-/* skipRender != 0 means: run the emulation for this frame but do not render
- * any video (used for libretro frameskip and for run-ahead / fast-forward
- * frames whose output the frontend discards). The renderer is a pure function
- * of emulation state, so skipping it does not affect the next frame. */
-void tlcs_execute(int cycles, int skipRender)
+int jpccM306(void) // JP cc,mem
 {
-    int elapsed;
-    int hCounter = ngOverflow;
-
-    while(cycles > 0)
+    if (gen_regsSR & ZF)//cond6())
     {
-        /* AKTODO */
-        /* TODO/FIXME - perhaps this is too fast as a default? */
-        {
-            /* NP07: one line's worth of instructions (515 states). If the
-             * game executes HALT and no interrupt can be taken yet, nothing
-             * can happen until the timers and the line counter run after the
-             * batch, so the rest of the batch is skipped at once. */
-            int lim = 515>>(tlcsClockMulti-1);
-            unsigned n = 0, a = np_c.attn.all;
-            int base = 0;
-            /* NP37: memoryCycles adds up over the batch instead of being
-             * cleared and added for each instruction, and one word tells
-             * whether there is anything special to do */
-            memoryCycles = 0;
-            for (;;)
-            {
-                if (__builtin_expect(a != 0, 0))
-                {
-                    base += DMAstate;
-                    DMAstate = 0;
-                    if (interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12))
-                    {
-                        tlcs_enterInterrupt();
-                        base += 18;
-                    }
-                }
-                {
-                    const unsigned char *p = my_pc;
-                    unsigned int op = *p;
-                    my_pc = (unsigned char *)p + 1;
-                    opcode = op;
-                    base += instr_table[op]();
-                }
-                n++;
-                a = np_c.attn.all;
-                elapsed = base + memoryCycles;
-                if (__builtin_expect((a & 0xff00) != 0, 0))
-                {
-                    /* 1 = HALT, 2 = wait loop (NP08) */
-                    if (!(interruptPendingLevel > (unsigned char)((gen_regsSR & 0x7000)>>12)) && elapsed < lim)
-                    {
-                        if (tlcs_halted == 1) { np_haltStates += lim - elapsed; np_haltCount++; }
-                        else { np_idleStates += lim - elapsed; np_idleCount++; }
-                        elapsed = lim;
-                    }
-                    tlcs_halted = 0;
-                    break;
-                }
-                if (elapsed >= lim) break;
-            }
-            np_tlcsInstr += n;
-            /* NP36: keep gen_regsPC exact between batches (profiler, saves) */
-            gen_regsPC = NP_PCR();
-            np_c.pcBase = my_pc;
-        }
-        {
-            extern volatile unsigned char np_sec;   /* NP05: sampling profiler */
-            np_sec = 4;
-            tlcsTimers(elapsed);
-            elapsed*=tlcsClockMulti;
-            soundStep(elapsed);
-            np_sec = 1;
-        }
-
-        hCounter-= elapsed;
-
-        if (hCounter < 0)
-        {
-            /* time equivalent to 1 horizontal line has passed */
-            myGraphicsBlitLine(!skipRender);
-
-            //NOTA     
-            
-            hCounter+= 515;
-            // now check what needs to be done at the
-            // beginning of this new line
-            // NOTA originalmente *scanlineY == 199 arregla Gals Fighter
-            if (*scanlineY < 151 || *scanlineY == finscan)
-            {
-                // HBlank
-                if (tlcsMemReadB(0x8000)&0x40)
-                {
-                    np_sec = 13;
-                    tlcsTI0();
-                    np_sec = 1;
-                }
-
-            }
-            else if (*scanlineY == 152)
-            {
-                /* VBlank */
-                if (tlcsMemReadB(0x8000)&0x80)
-                {
-                    np_sec = 13;
-                    tlcs_interrupt(2);
-                    np_sec = 1;
-                }
-            }
-
-        }
-        cycles-= elapsed;
+        return np_jpMem();
     }
-    ngOverflow = hCounter + cycles;
-
-    /* MHE used to sound update here!?!? */
+    else
+        return 4;
 }
 
-/* NP42: test only. What the program does with the voice channel: who switches
- * it, and from where a voice is played. np_main writes it in the log. */
-struct np_sndEv np_sndEv[NP_SNDEVS];
-unsigned np_sndEvN = 0, np_sndEvLost = 0;
-unsigned int np_vcCode[8];              /* 0: place of the write; then the calls that led to it */
-int np_vcN = 0, np_vcLeft = 3;
-void np_sndTrace(int what, unsigned int data)
+static NP_NOINLINE unsigned char *np_getAddress(unsigned int addr)
 {
-    if (np_sndEvN < NP_SNDEVS)
-    {
-        np_sndEv[np_sndEvN].what = (unsigned char)what;
-        np_sndEv[np_sndEvN].data = (unsigned char)data;
-        np_sndEv[np_sndEvN++].pc = NP_PCR() & 0xFFFFFF;
-    }
-    else np_sndEvLost++;
+    unsigned int off = addr - 0x200000;
+    if (off < 0x200000)
+        return &mainrom[off];
+    return get_address(addr);
 }
-void np_voiceStart(void)
+
+int reti(void)  // RETI     00000111
 {
-    unsigned int sp = gen_regsXSP & 0xFFFFFF;
-    int i;
-    np_sndTrace(1, 0);
-    if (np_vcLeft <= 0 || np_vcN) return;
-    np_vcLeft--;
-    np_vcCode[np_vcN++] = NP_PCR() & 0xFFFFFF;
-    for (i = 0; i < 96 && np_vcN < 8; i += 2)
+    gen_regsSR = mem_readW(gen_regsXSP);
+    gen_regsXSP+= 2;
+    gen_regsPC = mem_readL(gen_regsXSP);
+    gen_regsXSP+= 4;
+
+    my_pc = np_c.pcBase = np_getAddress(gen_regsPC);
+    set_cregs();
+
+    return 12;
+}
+
+int decodeF2(void)  //     (nnn)           dst
+{
+   mem = read24SetLastbyte();
+   return 3 + decode_tableF0[lastbyte]();
+}
+
+int addrIW(void)
+{
+    *regW = MyAddW(*regW,readword());
+    return 4;
+}
+
+int decodeF1(void)  //   (nn)             dst
+{
+   mem = readwordSetLastbyte();
+   return 2 + decode_tableF0[lastbyte]();
+}
+
+int decodeC7(void)  // r                reg.B
+{
+    regB = allregsB[readbyteSetLastbyte()];
+    return 1 + decode_tableC8[lastbyte]();
+}
+
+unsigned char MyAndB(unsigned char i, unsigned char j)
+{
+    // 100% correct
+    i&= j;
+    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF|CF);
+    gen_regsSR = gen_regsSR |
+                 (i & SF) |
+                 ((i) ? HF : HF|ZF)
+				 ;
+    parityB(i);
+    return i;
+}
+
+int pushRW(void)
+{
+    NG_PUSH_WORD(*cregsW[opcode&7], 3);
+}
+
+int ldRrB(void)
+{
+    *cregsB[lastbyte&7] = *regB;
+    return 4;
+}
+
+int ldRM20(void)
+{
+    *cregsL[lastbyte&7] = memL;
+    return 6;
+}
+
+int addRrW(void)
+{
+    *cregsW[lastbyte&7] = MyAddW(*cregsW[lastbyte&7],*regW);
+    return 4;
+}
+
+int cprIW(void)
+{
+    MySubW(*regW,readword());
+    return 4;
+}
+
+unsigned short MySlaW(unsigned short i, unsigned char nr)
+{
+    nr = ((nr) ? nr : 16);
+    for(;nr>0;nr--)
     {
-        unsigned int v, r;
-        const unsigned char *c;
-        if (sp + i < 0x4000 || sp + i > 0x6FFC) break;
-        v = mem_readL(sp + i);
-        if (v < 0x200010 || v > 0x9FFFFF || (v > 0x3FFFFF && v < 0x800010)) continue;
-        c = get_address(v - 4);
-        if (!c) continue;
-        r = c[0] == 0x1D || c[1] == 0x1C || c[1] == 0x1E || (c[2] & 0xF8) == 0xE8 || (c[3] & 0xF8) == 0xE8;
-        if (r) np_vcCode[np_vcN++] = v;
+        if (i&0x8000)
+            gen_regsSR|= CF;
+        else
+            gen_regsSR&= ~CF;
+        i = i << 1;
     }
+    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF);
+    gen_regsSR = gen_regsSR |
+                 ((i>>8) & SF) |
+                 ((i) ? 0 : ZF);
+    parityW(i);
+    return i;
+}
+
+int cpr3W(void)
+{
+    MySubW(*regW,lastbyte&7);
+    return 4;
+}
+
+int decodeB0(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) dst
+{
+    mem = *cregsL[opcode&7];
+    lastbyte = readbyte();
+    return decode_tableB0[lastbyte]();
+}
+
+int ldMR30B(void)
+{
+    mem_writeB(mem,*cregsB[lastbyte&7]);
+    return 4;
+}
+
+int tmax(void)
+{
+    gen_regsSR = gen_regsSR | 0x0400;
+    return 4;
+}
+
+int dec3M00(void) // DEC #3,(mem)   10000mmm 01101xxx
+{
+    unsigned int oldC = gen_regsSR & CF;
+
+    mem_writeB(mem,MySubB(memB,((lastbyte&7) ? (lastbyte&7) : 8)));
+    gen_regsSR = (gen_regsSR & ~CF) | oldC;
+    return 6;
+}
+
+int popRW(void)
+{
+    *cregsW[opcode&7] = mem_readW(gen_regsXSP);
+    gen_regsXSP+=2;
+    return 4;
+}
+
+int orRrW(void)
+{
+    *cregsW[lastbyte&7] = MyOrW(*cregsW[lastbyte&7],*regW);
+    return 4;
+}
+
+int ldaRML30(void)
+{
+    *cregsL[lastbyte&7] = mem;
+    return 4;
+}
+
+int ldMI30(void)
+{
+    mem_writeB(mem,readbyte());
+    return 5;
+}
+
+int addrIL(void)
+{
+    *regL = MyAddL(*regL,readlong());
+    return 7;
+}
+
+int decw3M10(void) // DECW #3,(mem)  10010mmm 01101xxx
+{
+    unsigned int oldC = gen_regsSR & CF;
+
+    mem_writeW(mem,MySubW(memW,((lastbyte&7) ? (lastbyte&7) : 8)));
+    gen_regsSR = (gen_regsSR & ~CF) | oldC;
+    return 6;
+}
+
+int bit3M30(void)
+{
+    BIT(mem_readB(mem), lastbyte&7);
+    return 8;
+}
+
+int ldMR30L(void)
+{
+    mem_writeL(mem,*cregsL[lastbyte&7]);
+    return 6;
+}
+
+int ldrRW(void)
+{
+    *regW = *cregsW[lastbyte&7];
+    return 4;
+}
+
+int decodeC5(void)  //           (xrr+)     scr.B
+{
+    unsigned char reg = readbyteSetLastbyte();
+
+    mem = *allregsL[reg];
+    memB = mem_readB(mem);
+    *allregsL[reg]+= 1<<(reg&3);    // post-increment
+    return 3 + decode_tableC0[lastbyte]();
+}
+
+int decodeA8(void)  // (XWA+d) (XBC+d) (XDE+d) (XHL+d) (XIX+d) (XIY+d) (XIZ+d) (XSP+d) scr.L
+{
+    mem = (*cregsL[opcode&7])+(signed char)readbyteSetLastbyte();
+    memL = mem_readL(mem);
+    return 2 + decode_tableA0[lastbyte]();
+}
+
+int cpr3B(void)
+{
+    MySubB(*regB,lastbyte&7);
+    return 4;
+}
+
+int ldr3W(void)
+{
+    *regW = lastbyte&7;
+    return 4;
+}
+
+int sll4rW(void)
+{
+    *regW = MySlaW(*regW,readbyte());
+    return 6;
+}
+
+int inc3rL(void) // INC #3,r    11101rrr 01100xxx
+{
+    *regL+= ((lastbyte&7) ? (lastbyte&7) : 8);
+    return 4;
+}
+
+int orRMB00(void)
+{
+    *cregsB[lastbyte&7] = MyOrB(*cregsB[lastbyte&7],memB);
+    return 4;
+}
+
+int ldRrL(void)
+{
+    *cregsL[lastbyte&7] = *regL;
+    return 4;
+}
+
+int pushrB(void)
+{
+    NG_PUSH_BYTE(*regB, 5);
+}
+
+static int np_blockFast(unsigned int *dst, unsigned int *src, int word, int *clk)
+{
+    unsigned int bc = *cregsW[1], cnt = bc ? bc : 65536, k = cnt < 36 ? cnt : 36;
+    unsigned int d = *dst, s = *src, sz = word ? 2 : 1, len = k * sz, i, mc = 0, last;
+    const unsigned char *sp;
+    unsigned char *dp;
+    if (np_blockOld || currentCommand == COMMAND_INFO_READ)
+        return 0;
+    if (d < 0x4000 || d + len > 0x18000)
+        return 0;
+    if (!word && d <= 0x87E2 && d + len > 0x87E2)
+        return 0;
+    last = s + len - sz;   /* address of the last element read */
+    if (s >= 0x4000 && s + len <= 0x18000)
+    {
+        if (!(last < (word ? 0x6CFFu : 0x6D00u) || s >= 0x7000))
+            return 0;
+        if (word && last >= 0x17FFF)
+            return 0;
+        sp = mainram + (s - 0x4000);
+    }
+    else if (s >= 0x200000 && s + len <= 0x400000)
+    {
+        if (word && last - 0x200000 >= 0x1FFFFF)
+            return 0;
+        sp = mainrom + (s - 0x200000);
+        mc = len;                       /* +1 per byte, +2 per word read from ROM */
+        if (s == 0x200000) mc -= sz;    /* ...except at its very first address */
+    }
+    else
+        return 0;
+    dp = mainram + (d - 0x4000);
+    if (d < 0xC000 && d + len > 0x8000)
+    {
+        /* NP48: the same bytes again: nothing to copy, nothing changes */
+        for (i = 0; i < len; i++) if (dp[i] != sp[i]) break;
+        if (i == len) goto copied;
+        np_vdpChanged = 1;
+        if (np_linePend && d + len > 0x9000) np_vramFlush();   /* NP39 */
+    }
+    if (word)
+        for (i = 0; i < len; i += 2)
+        {
+            unsigned char lo = sp[i], hi = sp[i + 1];
+            dp[i] = lo;
+            dp[i + 1] = hi;
+        }
+    else
+        for (i = 0; i < len; i++)
+            dp[i] = sp[i];
+copied:
+    memoryCycles += mc;
+    *dst = d + len;
+    *src = s + len;
+    *cregsW[1] = (unsigned short)(cnt - k);
+    gen_regsSR = gen_regsSR & ~(HF|VF|NF);
+    np_blockElems += k;
+    if (cnt > k)
+    {
+        gen_regsSR = gen_regsSR | VF;
+        my_pc-=2;
+        *clk = 14 * k;
+    }
+    else
+        *clk = 14 * (k - 1) + 10;
+    return 1;
+}
+
+int pushI(void)
+{
+    NG_PUSH_BYTE(readbyte(), 4);
+}
+
+int decodeA0(void)  // (XWA) (XBC) (XDE) (XHL) (XIX) (XIY) (XIZ) (XSP) scr.L
+{
+    mem = *cregsL[opcode&7];
+    memL = mem_readL(mem);
+    lastbyte = readbyte();
+    return decode_tableA0[lastbyte]();
+}
+
+int decodeD1(void)  //   (nn)             scr.W
+{
+    mem = readwordSetLastbyte();
+    memW = mem_readW(mem);
+    return 2 + decode_tableD0[lastbyte]();
+}
+
+static NP_NOINLINE void mem_writeB(unsigned int addr, unsigned char data)
+{
+    unsigned int off = addr - 0x4000;
+    if (off < 0x14000 && addr != 0x87E2)
+    {
+        if (NP_ISVDP(addr)) { np_vdpWrite(addr, data, 1); return; }
+        mainram[off] = data;
+        return;
+    }
+    {
+        unsigned char ps = np_sec;
+        np_sec = 11;
+        tlcsMemWriteB(addr, data);
+        np_sec = ps;
+    }
+}
+
+int dec3rW(void) // DEC #3,r    11011rrr 01101xxx
+{
+    *regW-= ((lastbyte&7) ? (lastbyte&7) : 8);
+    return 4;
+}
+
+int poprB(void)
+{
+    *regB = mem_readB(gen_regsXSP);
+    gen_regsXSP+=1;
+    return 6;
+}
+
+int andrIB(void)
+{
+    *regB = MyAndB(*regB,readbyte());
+    return 4;
+}
+
+int pushsr(void)
+{
+    NG_PUSH_WORD((unsigned short)gen_regsSR&0x0000ffff, 4);
+}
+
+int addRrB(void)
+{
+    *cregsB[lastbyte&7] = MyAddB(*cregsB[lastbyte&7],*regB);
+    return 4;
+}
+
+int cpRMB00(void)
+{
+    MySubB(*cregsB[lastbyte&7],memB);
+    return 4;
+}
+
+int dec3rL(void) // DEC #3,r    11101rrr 01101xxx
+{
+    *regL-= ((lastbyte&7) ? (lastbyte&7) : 8);
+    return 5;
+}
+
+int mulrIW(void) // MUL rr,#    11011rrr 00001000 xxxxxxxx xxxxxxxx
+{
+    *((unsigned int *)regW) = (*regW) * readword();
+    return 26;
+}
+
+unsigned int MySlaL(unsigned int i, unsigned char nr)
+{
+    nr = ((nr) ? nr : 16);
+    for(;nr>0;nr--)
+    {
+        if (i&0x80000000)
+            gen_regsSR|= CF;
+        else
+            gen_regsSR&= ~CF;
+        i = i << 1;
+        state+= 2;
+    }
+    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF);
+    gen_regsSR = gen_regsSR |
+                 ((i>>24) & SF) |
+                 ((i) ? 0 : ZF);
+    parityL(i);
+    return i;
+}
+
+int jrccF(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if(notCondF())
+    {
+        skipJumpByte();
+        return 4;
+    }
+
+    doJumpByte();
+    return 8;
+}
+
+int extzrL(void)
+{
+    *regL&=0x0000ffff;
+    return 4;
+}
+
+int inc3rB(void) // INC #3,r    11001rrr 01100xxx
+{
+    unsigned int oldC = gen_regsSR & CF;
+
+    *regB = MyAddB(*regB,((lastbyte&7) ? (lastbyte&7) : 8));
+    gen_regsSR = (gen_regsSR & ~CF) | oldC;
+    return 4;
+}
+
+int addRrL(void)
+{
+    *cregsL[lastbyte&7] = MyAddL(*cregsL[lastbyte&7],*regL);
+    return 7;
+}
+
+int andMRB00(void)
+{
+    mem_writeB(mem,MyAndB(memB,*cregsB[lastbyte&7]));
+    return 6;
+}
+
+int subrIW(void)
+{
+    *regW = MySubW(*regW,readword());
+    return 4;
+}
+
+int decodeE7(void)  // r                reg.L
+{
+    regL = allregsL[readbyteSetLastbyte()];
+    return 1 + decode_tableE8[lastbyte]();
+}
+
+int andRrB(void)
+{
+    *cregsB[lastbyte&7] = MyAndB(*cregsB[lastbyte&7],*regB);
+    return 4;
+}
+
+int decodeD5(void)  //           (xrr+)     scr.W
+{
+    unsigned char reg = readbyteSetLastbyte();
+
+    mem = (*allregsL[reg]);
+    memW = mem_readW(mem);
+    *allregsL[reg]+= 1<<(reg&3);   // post-increment
+    return 3 + decode_tableD0[lastbyte]();
+}
+
+int pushwI(void)
+{
+    NG_PUSH_WORD(readword(), 5);
+}
+
+int ldr3L(void)
+{
+    *regL = lastbyte&7;
+    return 4;
+}
+
+int jrccB(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if(notCondB())
+    {
+        skipJumpByte();
+        return 4;
+    }
+
+    doJumpByte();
+    return 8;
+}
+
+int cprIL(void)
+{
+    MySubL(*regL,readlong());
+    return 7;
+}
+
+int srl4rW(void)
+{
+    *regW = MySrlW(*regW,readbyte());
+    return 6;
+}
+
+int cprIB(void)
+{
+    MySubB(*regB,readbyte());
+    return 4;
+}
+
+int jrcc1(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if (cond1())
+    {
+        doJumpByte();
+        return 8;
+    }
+
+    skipJumpByte();
+    return 4;
+}
+
+int addRML20(void)
+{
+    *cregsL[lastbyte&7] = MyAddL(*cregsL[lastbyte&7],memL);
+    return 6;
+}
+
+int sll4rL(void)
+{
+    *regL = MySlaL(*regL,readbyte());
+    return 8;
+}
+
+int subRrW(void)
+{
+    *cregsW[lastbyte&7] = MySubW(*cregsW[lastbyte&7],*regW);
+    return 4;
+}
+
+int cpRrW(void)
+{
+    MySubW(*cregsW[lastbyte&7],*regW);
+    return 4;
+}
+
+int xorRrL(void)
+{
+    *cregsL[lastbyte&7] = MyXorL(*cregsL[lastbyte&7],*regL);
+    return 7;
+}
+
+int inc3M00(void) // INC #3,(mem)   10000mmm 01100xxx
+{
+    unsigned int oldC = gen_regsSR & CF;
+
+    mem_writeB(mem,MyAddB(memB,((lastbyte&7) ? (lastbyte&7) : 8)));
+    gen_regsSR = (gen_regsSR & ~CF) | oldC;
+    return 6;
+}
+
+int ldrRB(void)
+{
+    *regB = *cregsB[lastbyte&7];
+    return 4;
+}
+
+int negrW(void)
+{
+    *regW = MySubW(0,*regW);
+    return 5;
+}
+
+int ldr3B(void)
+{
+    *regB = lastbyte&7;
+    return 4;
+}
+
+int addRMW10(void)
+{
+    *cregsW[lastbyte&7] = MyAddW(*cregsW[lastbyte&7],memW);
+    return 4;
+}
+
+int exMRB00(void) // EX (mem),R 10000mmm 00110RRR
+{
+    unsigned char i = memB;
+    mem_writeB(mem,*cregsB[lastbyte&7]);
+    *cregsB[lastbyte&7] = i;
+    return 6;
+}
+
+int ldwMI30(void)
+{
+    mem_writeW(mem,readword());
+    return 6;
+}
+
+int andwMI10(void)
+{
+    mem_writeW(mem,MyAndW(memW,readword()));
+    return 8;
+}
+
+int mulRMB00(void) // MUL RR,(mem)   10000mmm 01000RRR
+{
+    *cregsW[(lastbyte&7)>>1] = (*cregsB[lastbyte&7]) * memB;
+    return 18;
+}
+
+int orMRW10(void)
+{
+    mem_writeW(mem,MyOrW(memW,*cregsW[lastbyte&7]));
+    return 6;
+}
+
+int subRMB00(void)
+{
+    *cregsB[lastbyte&7] = MySubB(*cregsB[lastbyte&7],memB);
+    return 4;
+}
+
+int xorcfArW(void)
+{
+    XORCF(*regW, *cregsB[1]);
+    return 4;
+}
+
+int ldirw(void) // LDIRW (XDE+),(XHL+) 10010011 00010001
+// LDIRW (XIX+),(XIY+) 10010101 00010001
+{
+    /* NP10: up to 36 elements per call (about one display line of
+     * time) instead of one, so a block copy is not dispatched again for
+     * every byte or word */
+    int n = 0, clocks = 0;
+    unsigned char ps = np_sec;
+    np_sec = 12;
+    if (np_blockFast(opcode&2 ? cregsL[2] : &gen_regsXIX, opcode&2 ? cregsL[3] : &gen_regsXIY, 1, &clocks))
+    {
+        np_sec = ps;
+        return clocks;
+    }
+    for (;;)
+    {
+        if (opcode&2)
+        { // XDE/XHL
+            mem_writeW(*cregsL[2],mem_readW(*cregsL[3]));
+            *cregsL[2]+= 2;
+            *cregsL[3]+= 2;
+        }
+        else
+        {  // XIX/XIY
+            mem_writeW(gen_regsXIX,mem_readW(gen_regsXIY));
+            gen_regsXIX+=2;
+            gen_regsXIY+=2;
+        }
+        np_blockElems++;
+        gen_regsSR = gen_regsSR & ~(HF|VF|NF);
+        if (--(*cregsW[1])) //BC
+        {
+            clocks+= 14;
+            if (++n < 36)
+                continue;
+            my_pc-=2;
+            gen_regsSR = gen_regsSR | VF;
+            np_sec = ps;
+            return clocks;
+        }
+        np_sec = ps;
+        return clocks + 10;
+    }
+}
+
+int decodeF3(void)  //       (mem)         dst
+{
+   unsigned char reg = readbyte();
+   signed short d16;
+   int    retval = 0;
+
+   switch(reg&0x03)
+   {
+      case 0x00:
+         mem = *allregsL[reg];
+         retval = 5;
+         break;
+      case 0x01:
+         mem = *allregsL[reg]+(signed short)readword();
+         retval = 5;
+         break;
+      case 0x02:
+         break;
+      case 0x03:
+         switch(reg)
+         {
+            case 0x03:
+               reg = readbyte();
+               mem = *allregsL[reg]+(signed char)(*allregsB[readbyte()]);
+               retval = 8;
+               break;
+            case 0x07:
+               reg = readbyte();
+               mem = *allregsL[reg]+(signed short)(*allregsW[readbyte()]);
+               retval = 8;
+               break;
+            case 0x13:
+               d16 = (signed short)readword();
+               mem = NP_PCR() + d16;
+               retval = 5;
+               break;
+            default:
+               break;
+         }
+   }
+   lastbyte = readbyte();
+   return retval + decode_tableF0[lastbyte]();
+}
+
+int subRrB(void)
+{
+    *cregsB[lastbyte&7] = MySubB(*cregsB[lastbyte&7],*regB);
+    return 4;
+}
+
+int jrlcc8(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+{
+        doJumpWord();
+        return 8;
+
+}
+
+int ld8I(void)
+{
+    unsigned int num8 = readbyte();
+    tlcsMemWriteBaddrB(num8,readbyte());
+    return 5;
+}
+
+int bit4rB(void)
+{
+    BIT(*regB, readbyte());
+    return 4;
+}
+
+int jrlccE(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+{
+    //Thor
+    if (notCondE())
+    {
+        skipJumpWord();
+        return 4;
+    }
+    doJumpWord();
+    return 8;
+}
+
+int addMRW10(void)
+{
+    mem_writeW(mem,MyAddW(memW,*cregsW[lastbyte&7]));
+    return 6;
+}
+
+int subRrL(void)
+{
+    *cregsL[lastbyte&7] = MySubL(*cregsL[lastbyte&7],*regL);
+    return 7;
+}
+
+int ld16M00(void)
+{
+    mem_writeB(readword(),memB);
+    return 8;
+}
+
+int xorMRB00(void)
+{
+    mem_writeB(mem,MyXorB(memB,*cregsB[lastbyte&7]));
+    return 6;
+}
+
+int ldw8I(void)
+{
+    unsigned int num8 = readbyte();
+    tlcsMemWriteWaddrB(num8,readword());
+    return 6;
+}
+
+int normal(void)
+{
+    gen_regsSR = gen_regsSR & 0x7fff;
+    return 4;
+}
+
+int decodeE2(void)  //     (nnn)           scr.L
+{
+    mem = read24SetLastbyte();
+    memL = mem_readL(mem);
+    return 3 + decode_tableE0[lastbyte]();
+}
+
+int res3M30(void)
+{
+    mem_writeB(mem,mem_readB(mem) & ~power2[lastbyte&7]);
+    return 8;
+}
+
+int jrcc7(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if (cond7())
+    {
+        doJumpByte();
+        return 8;
+    }
+
+    skipJumpByte();
+    return 4;
+}
+
+int jrcc3(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if (cond3())
+    {
+        doJumpByte();
+        return 8;
+    }
+
+    skipJumpByte();
+    return 4;
+}
+
+int jrccA(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if(notCondA())
+    {
+        skipJumpByte();
+        return 4;
+    }
+
+    doJumpByte();
+    return 8;
+}
+
+int andcf3M30(void)
+{
+    ANDCF(mem_readB(mem), lastbyte&7);
+    return 8;
+}
+
+static NP_NOINLINE void np_memWriteL(unsigned int addr, unsigned int data)
+{
+    unsigned int a = addr & 0xFFFFFF;
+    if (NP_ISVDP(a)) { np_vdpWrite(a, data, 4); return; }
+    if (a > 0x00003fff && a < 0x00018000)
+        tlcsFastMemWriteL(addr, data);
+    else
+    {
+        unsigned char ps = np_sec;
+        np_sec = 11;
+        tlcsMemWriteL(addr, data);
+        np_sec = ps;
+    }
+}
+
+int extsrW(void) // EXTS r    11011rrr 00010011
+{
+    if (*regW&0x80)
+        *regW|=0xff00;
+    else
+        *regW&=0x00ff;
+    return 5;
+}
+
+int jrcc9(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if(notCond9())
+    {
+        skipJumpByte();
+        return 4;
+    }
+
+    doJumpByte();
+    return 8;
+}
+
+int orRMW10(void)
+{
+    *cregsW[lastbyte&7] = MyOrW(*cregsW[lastbyte&7],memW);
+    return 4;
+}
+
+int xorRrB(void)
+{
+    *cregsB[lastbyte&7] = MyXorB(*cregsB[lastbyte&7],*regB);
+    return 4;
+}
+
+int jrlcc0(void)  // JR cc,$+2+d16   0110cccc xxxxxxxx
+{
+    skipJumpWord();
+    return 4;
+}
+
+int andMI00(void)
+{
+    mem_writeB(mem,MyAndB(memB,readbyte()));
+    return 7;
+}
+
+int jrcc2(void)  // JR cc,$+2+d8   0110cccc xxxxxxxx
+{
+    if (cond2())
+    {
+        doJumpByte();
+        return 8;
+    }
+
+    skipJumpByte();
+    return 4;
+}
+
+int cpRMW10(void)
+{
+    MySubW(*cregsW[lastbyte&7],memW);
+    return 4;
+}
+
+int orRrB(void)
+{
+    *cregsB[lastbyte&7] = MyOrB(*cregsB[lastbyte&7],*regB);
+    return 4;
+}
+
+int orMRB00(void)
+{
+    mem_writeB(mem,MyOrB(memB,*cregsB[lastbyte&7]));
+    return 6;
+}
+
+int decodeE5(void)  //           (xrr+)     scr.L
+{
+    unsigned char reg = readbyteSetLastbyte();
+
+    mem = (*allregsL[reg]);
+    memL = mem_readL(mem);
+    *allregsL[reg]+= 1<<(reg&3);   // post-increment
+    return 3 + decode_tableE0[lastbyte]();
+}
+
+int mulRrW(void) // MUL RR,r    11011rrr 01000RRR
+{
+    *cregsL[lastbyte&7] = (*cregsW[lastbyte&7]) * (*regW);
+    return 26;
+}
+
+int set3M30(void)
+{
+    mem_writeB(mem,  mem_readB(mem) | power2[lastbyte&7]);
+    return 8;
+}
+
+int set4rW(void)
+{
+    *regW|= power2[readbyte()];
+    return 4;
+}
+
+int xorrIB(void)
+{
+    *regB = MyXorB(*regB,readbyte());
+    return 4;
+}
+
+int popM30(void)
+{
+    mem_writeB(mem,mem_readB(gen_regsXSP));
+    gen_regsXSP+=1;
+    return 6;
+}
+
+int xorrIW(void)
+{
+    *regW = MyXorW(*regW,readword());
+    return 4;
+}
+
+int addMRB00(void)
+{
+    mem_writeB(mem,MyAddB(memB,*cregsB[lastbyte&7]));
+    return 6;
+}
+
+int rld00(void) // RLD A,(mem)   10000mmm 00000110
+{
+    unsigned char i,j;
+
+    i = memB;
+    j = (*cregsB[1])&0x0f;
+    *cregsB[1] = ((*cregsB[1])&0xf0)|((i&0xf0)>>4);
+    mem_writeB(mem,((i&0x0f)<<4)|j);
+    // update flags
+    gen_regsSR = gen_regsSR & ~(SF|ZF|HF|VF|NF|CF);
+    gen_regsSR = gen_regsSR |
+                 (*cregsB[1] & SF) |
+                 ((*cregsB[1]) ? 0 : ZF)
+				 ;
+   parityB(*cregsB[1]);
+
+   return 12;
 }

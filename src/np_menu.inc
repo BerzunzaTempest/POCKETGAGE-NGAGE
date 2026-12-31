@@ -367,13 +367,15 @@ static const char * const npm_help_es[] = {
 	"#Pantalla",
 	"Imagen Por líneas (la normal): dibuja como la consola.",
 	"Imagen Completa: dibuja cada cuadro de una vez, un poco más rápida; algunos juegos se ven mal.",
+	"Tamaño 176x208 (el normal): llena la pantalla. 176x167: conserva la forma. 160x152: el de la consola.",
 	"",
 	"#Idioma del juego",
 	"Inglés o japonés. Se aplica al reiniciar el juego. Las traducciones al español suelen necesitar inglés.",
 	"",
 	"#Skins",
 	"Imágenes BMP de 176x208 en E:\\NGPC\\SKINS\\. El juego ocupa el centro: 160x152 desde x=8, y=28.",
-	"Elige una en Pantalla > Skin."
+	"Elige una en Pantalla > Skin.",
+	"La skin se ve completa con el tamaño 160x152; con 176x208 no se ve."
 };
 static const char * const npm_help_en[] = {
 	"#Games",
@@ -405,13 +407,15 @@ static const char * const npm_help_en[] = {
 	"#Display",
 	"Picture By lines (default): draws like the console.",
 	"Picture Whole: draws each frame at once, a little faster; some games look wrong.",
+	"Size 176x208 (default): fills the screen. 176x167: keeps the shape. 160x152: the console's own.",
 	"",
 	"#Game language",
 	"English or Japanese. Applied when the game restarts. Fan translations usually need English.",
 	"",
 	"#Skins",
 	"176x208 BMP pictures in E:\\NGPC\\SKINS\\. The game uses the middle: 160x152 from x=8, y=28.",
-	"Choose one in Display > Skin."
+	"Choose one in Display > Skin.",
+	"The skin is fully visible with size 160x152; with 176x208 it is not seen."
 };
 static const char * const npm_help_pt[] = {
 	"#Jogos",
@@ -443,13 +447,15 @@ static const char * const npm_help_pt[] = {
 	"#Tela",
 	"Imagem Por linhas (padrão): desenha como o console.",
 	"Imagem Completa: desenha cada quadro de uma vez, um pouco mais rápida; alguns jogos aparecem errados.",
+	"Tamanho 176x208 (padrão): preenche a tela. 176x167: mantém a proporção. 160x152: o do console.",
 	"",
 	"#Idioma do jogo",
 	"Inglês ou japonês. Aplica-se ao reiniciar o jogo. Traduções de fãs costumam precisar do inglês.",
 	"",
 	"#Skins",
 	"Imagens BMP de 176x208 em E:\\NGPC\\SKINS\\. O jogo ocupa o centro: 160x152 a partir de x=8, y=28.",
-	"Escolha uma em Tela > Skin."
+	"Escolha uma em Tela > Skin.",
+	"A skin aparece inteira com o tamanho 160x152; com 176x208 não aparece."
 };
 static const char * const npm_help_it[] = {
 	"#Giochi",
@@ -481,13 +487,15 @@ static const char * const npm_help_it[] = {
 	"#Schermo",
 	"Immagine Per righe (normale): disegna come la console.",
 	"Immagine Completa: disegna ogni fotogramma in una volta, un po' più veloce; alcuni giochi si vedono male.",
+	"Dimensione 176x208 (normale): riempie lo schermo. 176x167: mantiene le proporzioni. 160x152: quella della console.",
 	"",
 	"#Lingua del gioco",
 	"Inglese o giapponese. Vale al riavvio del gioco. Le traduzioni dei fan di solito richiedono l'inglese.",
 	"",
 	"#Skin",
 	"Immagini BMP 176x208 in E:\\NGPC\\SKINS\\. Il gioco occupa il centro: 160x152 da x=8, y=28.",
-	"Scegline una in Schermo > Skin."
+	"Scegline una in Schermo > Skin.",
+	"La skin si vede intera con la dimensione 160x152; con 176x208 non si vede."
 };
 static const char * const npm_help_fr[] = {
 	"#Jeux",
@@ -519,13 +527,15 @@ static const char * const npm_help_fr[] = {
 	"#Écran",
 	"Image Par lignes (par défaut) : dessine comme la console.",
 	"Image Complète : dessine chaque image d'un coup, un peu plus rapide ; certains jeux s'affichent mal.",
+	"Taille 176x208 (par défaut) : remplit l'écran. 176x167 : garde les proportions. 160x152 : celle de la console.",
 	"",
 	"#Langue du jeu",
 	"Anglais ou japonais. S'applique au redémarrage du jeu. Les traductions de fans demandent souvent l'anglais.",
 	"",
 	"#Skins",
 	"Images BMP 176x208 dans E:\\NGPC\\SKINS\\. Le jeu occupe le centre: 160x152 depuis x=8, y=28.",
-	"Choisissez-en une dans Écran > Skin."
+	"Choisissez-en une dans Écran > Skin.",
+	"Le skin est entièrement visible en taille 160x152 ; en 176x208 il ne se voit pas."
 };
 static const char * const npm_help_id[] = {
 	"#Game",
@@ -557,13 +567,15 @@ static const char * const npm_help_id[] = {
 	"#Layar",
 	"Gambar Per baris (bawaan): menggambar seperti konsol.",
 	"Gambar Penuh: menggambar setiap frame sekaligus, sedikit lebih cepat; beberapa game tampil salah.",
+	"Ukuran 176x208 (bawaan): memenuhi layar. 176x167: menjaga proporsi. 160x152: ukuran konsol.",
 	"",
 	"#Bahasa game",
 	"Inggris atau Jepang. Berlaku setelah game di-reset. Terjemahan buatan fan biasanya butuh bahasa Inggris.",
 	"",
 	"#Skin",
 	"Gambar BMP 176x208 di E:\\NGPC\\SKINS\\. Game memakai bagian tengah: 160x152 dari x=8, y=28.",
-	"Pilih satu di Layar > Skin."
+	"Pilih satu di Layar > Skin.",
+	"Skin terlihat utuh pada ukuran 160x152; pada 176x208 tidak terlihat."
 };
 static const char * const npm_cred[] = {
 	"#" NP_NAME " " NP_VERSION,
@@ -708,7 +720,9 @@ static NP_NOINL void npm_display(void)
 	{
 		int k;
 		char b[16], sn[40];
-		npm_frame(base, NPT("Pantalla", "Display", "Tela", "Schermo", "Écran", "Layar"), NPT("5 cambiar · Lateral: volver", "5 change · Side: back", "5 mudar · Lateral: voltar", "5 cambia · Lato: indietro", "5 changer · Côté : retour", "5 ubah · Samping: kembali"), NULL, NPM_HINT);
+		/* 1.56: the whole screen leaves no border for the skin */
+		const int hid = sel == 3 && np_size == 2;
+		npm_frame(base, NPT("Pantalla", "Display", "Tela", "Schermo", "Écran", "Layar"), hid ? NPT("Se ve en tamaño 160x152", "Shown at size 160x152", "Aparece em 160x152", "Si vede a 160x152", "Visible en 160x152", "Tampil di 160x152") : NPT("5 cambiar · Lateral: volver", "5 change · Side: back", "5 mudar · Lateral: voltar", "5 cambia · Lato: indietro", "5 changer · Côté : retour", "5 ubah · Samping: kembali"), NULL, hid ? NPM_NOTE : NPM_HINT);
 		npm_row(base, 0, sel == 0, NPT("Imagen", "Picture", "Imagem", "Immagine", "Image", "Gambar"), np_frameMode ? NPT("Completa", "Whole", "Completa", "Completa", "Complète", "Penuh") : NPT("Por líneas", "By lines", "Por linhas", "Per righe", "Par lignes", "Per baris"), NPM_VALUE);
 		npm_row(base, 1, sel == 1, NPT("Contador FPS", "FPS counter", "Contador FPS", "Contatore FPS", "Compteur FPS", "Penghitung FPS"), np_fpsShow ? NPT("Sí", "Yes", "Sim", "Sì", "Oui", "Ya") : NP_T6("No", "No", "Não", "No", "Non", "Tidak"), NPM_VALUE);
 		SDL_snprintf(b, sizeof(b), "%d", np_bright + 1);
@@ -722,18 +736,20 @@ static NP_NOINL void npm_display(void)
 		}
 		else SDL_strlcpy(sn, nsk ? NPT("Ninguna", "None", "Nenhuma", "Nessuna", "Aucune", "Tidak ada") : NPT("Ninguna (no hay)", "None (no files)", "Nenhuma (não há)", "Nessuna (assenti)", "Aucune (absente)", "Tidak ada"), sizeof(sn));
 		npm_row(base, 3, sel == 3, "Skin", sn, NPM_VALUE);
-		npm_row(base, 4, sel == 4, NPT("Volver", "Back", "Voltar", "Indietro", "Retour", "Kembali"), NULL, 0);
+		npm_row(base, 4, sel == 4, NPT("Tamaño", "Size", "Tamanho", "Dimensione", "Taille", "Ukuran"), np_size == 0 ? "160x152" : np_size == 1 ? "176x167" : "176x208", NPM_VALUE);
+		npm_row(base, 5, sel == 5, NPT("Volver", "Back", "Voltar", "Indietro", "Retour", "Kembali"), NULL, 0);
 		MG_ScreenUpdate();
 		npm_redraw = 0;
 		do k = npm_key(1000); while (k == NPM_K_NONE && !npm_redraw);
 		if (k == NPM_K_QUIT || k == NPM_K_BACK) break;
-		if (k == NPM_K_UP) sel = sel > 0 ? sel - 1 : 4;
-		else if (k == NPM_K_DOWN) sel = sel < 4 ? sel + 1 : 0;
+		if (k == NPM_K_UP) sel = sel > 0 ? sel - 1 : 5;
+		else if (k == NPM_K_DOWN) sel = sel < 5 ? sel + 1 : 0;
 		else if (k == NPM_K_OK || k == NPM_K_LEFT || k == NPM_K_RIGHT)
 		{
 			int d = k == NPM_K_LEFT ? -1 : 1;
 			if (sel == 0) { np_frameMode = !np_frameMode; NP_SaveSetting("IMAGEN.TXT", np_frameMode); NPL("IMAGEN: modo %s", np_frameMode ? "completa" : "linea por linea"); }
 			else if (sel == 1) { np_fpsShow = !np_fpsShow; NP_SaveSetting("FPS.TXT", np_fpsShow); }
+			else if (sel == 4) { np_size = (np_size + d + 3) % 3; NP_SaveSetting("TAMANO.TXT", np_size); NPL("TAMANO: %s", np_sizeName[np_size]); }
 			else if (sel == 2)
 			{
 				np_bright = (np_bright + d + 5) % 5;
@@ -1053,6 +1069,7 @@ static NP_NOINL void NP_Menu(void)
 			flashShutdown();
 			system_sound_chipreset(NP_RATE);
 			mainemuinit();
+			NP_BuildPalette();   /* NP49: the start-up makes RACE's own colour table (another format): the colours were wrong after a reset */
 			NPL("MENU: juego reiniciado (idioma %s)", setting_ngp_language ? "japones" : "ingles");
 			goto close;
 		case NPM_M_EXIT:

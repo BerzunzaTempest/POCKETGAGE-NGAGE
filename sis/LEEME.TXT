@@ -1,4 +1,4 @@
-PocketGage 1.55 - Neo Geo Pocket para N-Gage
+PocketGage 1.56 - Neo Geo Pocket para N-Gage
 Copia tus juegos .NGC / .NGP en esta carpeta (E:\NGPC\).
 Skins: E:\NGPC\SKINS\ (BMP de 176x208).
 

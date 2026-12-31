@@ -1,4 +1,4 @@
-POCKETGAGE 1.55
+POCKETGAGE 1.56
 Neo Geo Pocket / Neo Geo Pocket
 Color emulator for the Nokia
 N-Gage (S60v1)
